@@ -1168,6 +1168,101 @@ describe("GoogleWorkspaceProvider fixed tools", () => {
     }
   });
 
+  it.each([
+    {
+      filename: "pixel.png",
+      mimeType: "image/png",
+      bytes: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4X8/wHwAGfQJ+ZSLZFwAAAABJRU5ErkJggg==",
+        "base64",
+      ),
+    },
+    {
+      filename: "blank.pdf",
+      mimeType: "application/pdf",
+      bytes: Buffer.from(
+        "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+          "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+          "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources <<>> >>\nendobj\n" +
+          "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n" +
+          "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n200\n%%EOF\n\n",
+      ),
+    },
+  ])(
+    "reads $filename from Gmail message metadata with and without padding",
+    async ({ filename, mimeType, bytes }) => {
+      const messageId = "message-1";
+      const attachmentId = "part_-1==";
+      const messageUrl = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}`;
+      const size = bytes.length;
+      const contentBase64 = bytes.toString("base64");
+      const padded = contentBase64.replaceAll("+", "-").replaceAll("/", "_");
+      let data = bytes.toString("base64url");
+      const fixture = oauthFixture({
+        api: (url, init) => {
+          expect(init?.method).toBe("GET");
+          if (url === `${messageUrl}?format=full`) {
+            return jsonResponse({
+              id: messageId,
+              threadId: "thread-1",
+              payload: { parts: [{ filename, mimeType, body: { attachmentId, size } }] },
+            });
+          }
+          expect(url).toBe(`${messageUrl}/attachments/part_-1%3D%3D`);
+          return jsonResponse({ size, data });
+        },
+      });
+      try {
+        await fixture.complete(["identity.read", "mail.read"]);
+        const message = (await fixture.provider.invoke(
+          "googleworkspace.mail.message.get",
+          { messageId },
+          invocation(),
+        )) as { id: string; attachments: Array<{ attachmentId: string }> };
+        const input = { messageId: message.id, attachmentId: message.attachments[0]!.attachmentId };
+        expect(padded).not.toBe(data);
+        for (const encoded of [data, padded]) {
+          data = encoded;
+          const result = await fixture.provider.invoke(
+            "googleworkspace.mail.attachment.get",
+            input,
+            invocation(),
+          );
+          expect(result).toEqual({
+            messageId,
+            attachmentId,
+            encoding: "base64",
+            size,
+            contentBase64,
+          });
+        }
+      } finally {
+        await fixture.provider.close();
+      }
+    },
+  );
+
+  it("rejects malformed Gmail attachment data and inconsistent sizes", async () => {
+    let data = "";
+    const fixture = oauthFixture({ api: () => jsonResponse({ data, size: 1 }) });
+    try {
+      await fixture.complete();
+      const read = () =>
+        fixture.provider.invoke(
+          "googleworkspace.mail.attachment.get",
+          { messageId: "message-1", attachmentId: "part-1" },
+          invocation(),
+        );
+      for (data of ["", "A", "AQ=", "AQ===", "A=Q=", "AQ==\n", "+w==", "/w", "AR", "AR=="]) {
+        await expect(read()).rejects.toThrow(/Gmail attachment.*invalid/u);
+      }
+      data = "AQI=";
+      await expect(read()).rejects.toThrow(/size is inconsistent/u);
+    } finally {
+      await fixture.provider.close();
+    }
+  });
+
   it("decodes bounded Gmail text using the declared MIME charset", async () => {
     const fixture = oauthFixture({
       api: (url) => {
