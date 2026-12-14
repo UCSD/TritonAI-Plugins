@@ -1186,23 +1186,27 @@ function gmailTextEncoding(value) {
     }
     return "utf-8";
 }
+function decodeGmailBase64Url(value, label) {
+    const match = /^([A-Za-z0-9_-]*)(={0,2})$/u.exec(value);
+    const unpadded = match?.[1];
+    const padding = match?.[2] ?? "";
+    if (unpadded === undefined ||
+        unpadded.length % 4 === 1 ||
+        (padding.length > 0 && value.length % 4 !== 0)) {
+        throw new Error(`${label} data is invalid.`);
+    }
+    const bytes = Buffer.from(unpadded, "base64url");
+    if (bytes.toString("base64url") !== unpadded) {
+        throw new Error(`${label} data is invalid.`);
+    }
+    return bytes;
+}
 function decodeGmailText(value, headers) {
     if (typeof value !== "string" || value.length > 2 * 1024 * 1024) {
         throw new Error("Gmail body data is invalid.");
     }
     try {
-        const match = /^([A-Za-z0-9_-]*)(={0,2})$/u.exec(value);
-        const unpadded = match?.[1];
-        const padding = match?.[2] ?? "";
-        if (unpadded === undefined ||
-            unpadded.length % 4 === 1 ||
-            (padding.length > 0 && value.length % 4 !== 0)) {
-            throw new Error("Gmail body data is invalid.");
-        }
-        const bytes = Buffer.from(unpadded, "base64url");
-        if (bytes.toString("base64url") !== unpadded) {
-            throw new Error("Gmail body data is invalid.");
-        }
+        const bytes = decodeGmailBase64Url(value, "Gmail body");
         const encoding = gmailTextEncoding(headers);
         let textDecoder;
         try {
@@ -3138,10 +3142,7 @@ export class GoogleWorkspaceProvider {
                 maximumBytes: LARGE_RESPONSE_BYTES,
             });
             const data = boundedString(json.data, LARGE_RESPONSE_BYTES, "Gmail attachment");
-            if (!/^[A-Za-z0-9_-]+$/u.test(data)) {
-                throw new Error("Gmail attachment data is invalid.");
-            }
-            const bytes = Buffer.from(data, "base64url");
+            const bytes = decodeGmailBase64Url(data, "Gmail attachment");
             if (bytes.byteLength > 3_500_000) {
                 throw new IntegrationProviderPublicError("Gmail attachment exceeds the 3.5 MB decoded-content limit.");
             }
