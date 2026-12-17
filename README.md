@@ -3,7 +3,7 @@
 Framework, an additive platform-only SDK, and curated source packages for TritonAI Harness
 plugins. Existing Harness v2 packages remain supported without modification.
 
-Created and maintained by David Balderston for UC San Diego.
+Created and maintained by [David Balderston](https://github.com/dbalders) at UC San Diego as part of [TritonAI Harness](https://github.com/dbalders/TritonAI-Harness).
 
 These are trusted Harness backend components, not Codex marketplace packages. A Harness build pins
 an immutable commit or tag from this repository and includes only packages named by its exact signed
