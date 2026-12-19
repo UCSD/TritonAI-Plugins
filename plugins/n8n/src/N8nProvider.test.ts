@@ -133,6 +133,25 @@ function toolInventory(options: { mutate?: (tools: Record<string, unknown>[]) =>
   return tools;
 }
 
+// Structural additions in the n8n 3.7.4 tools/list response, relative to the pinned catalog.
+function workflowTools374(tools: Record<string, unknown>[]) {
+  function schema(name: string) {
+    const tool = tools.find((entry) => entry.name === name)!;
+    const pinned = UPSTREAM_TOOLS.find((entry) => entry.name === name)!;
+    tool.inputSchema = structuredClone(pinned.inputSchema);
+    return tool.inputSchema as { properties: Record<string, unknown> };
+  }
+  schema("search_workflows").properties.availableInMCP = { type: "boolean" };
+  schema("get_workflow_details").properties.includePinData = { type: "boolean", default: false };
+  const inputs = schema("execute_workflow").properties.inputs as { anyOf: unknown[] };
+  inputs.anyOf.push({
+    type: "object",
+    properties: { workflowInputs: { type: "object", additionalProperties: {} } },
+    required: ["workflowInputs"],
+    additionalProperties: false,
+  });
+}
+
 function mcpResponse(request: Record<string, unknown>, result: unknown, headers: HeadersInit = {}) {
   return json(
     {
@@ -971,6 +990,118 @@ describe("N8nProvider", () => {
     await provider.close();
   });
 
+  it("keeps the reviewed workflow calls available on n8n 3.7.4 without widening inputs", async () => {
+    const mock = oauthMcpFetch({ mutateTools: workflowTools374 });
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    const workflowId = "wf";
+    const execute = { workflowId, executionMode: "manual", triggerNodeName: "Manual Trigger" };
+    const events: string[] = [];
+    await provider.invoke("n8n.search_workflows", { query: "test" }, invocation(false));
+    await provider.invoke("n8n.get_workflow_details", { workflowId }, invocation(false));
+    await expect(
+      provider.invoke("n8n.execute_workflow", execute, invocation(false)),
+    ).rejects.toThrow(/explicit Harness approval/u);
+    await expect(
+      provider.invoke(
+        "n8n.get_workflow_details",
+        { workflowId, includePinData: true },
+        invocation(false),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      provider.invoke(
+        "n8n.execute_workflow",
+        { ...execute, inputs: { workflowInputs: {} } },
+        invocation(true, events),
+      ),
+    ).rejects.toThrow();
+    await provider.invoke("n8n.execute_workflow", execute, invocation(true, events));
+    expect(events).toEqual(["beginCommit"]);
+    expect(
+      mock.requests
+        .filter(({ body }) => body?.method === "tools/call")
+        .map(({ body }) => body?.params),
+    ).toMatchObject([
+      { name: "search_workflows", arguments: { query: "test" } },
+      { name: "get_workflow_details", arguments: { workflowId } },
+      { name: "execute_workflow", arguments: execute },
+    ]);
+    await provider.close();
+  });
+
+  it("preserves execution status when node data alone would exceed the Harness result limit", async () => {
+    const execution = { id: "42", workflowId: "wf", status: "success" };
+    const structuredContent = { execution, data: { output: "x".repeat(300_000) } };
+    const toolResult = {
+      structuredContent,
+      content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+    };
+    const mock = oauthMcpFetch({ toolResult });
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    const read = () =>
+      provider.invoke(
+        "n8n.get_workflow_execution",
+        { workflowId: "wf", executionId: "42", includeData: true },
+        invocation(false),
+      );
+    // The host removes the duplicate MCP text block before measuring the result.
+    await expect(read()).resolves.toMatchObject(toolResult);
+    structuredContent.data.output = "界".repeat(180_000);
+    toolResult.content[0]!.text = JSON.stringify(structuredContent);
+    const result = await read();
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(512 * 1024);
+    expect(result).toMatchObject({
+      structuredContent: { execution, dataOmitted: true },
+      content: [{ type: "text", text: expect.stringMatching(/nodeNames.*truncateData/u) }],
+    });
+    expect(mock.requests.filter(({ body }) => body?.method === "tools/call")).toHaveLength(2);
+    await provider.close();
+  });
+
+  it("still pauses 3.7.4 tools on additional schema or effect changes before write admission", async () => {
+    const mock = oauthMcpFetch({
+      mutateTools: (tools) => {
+        workflowTools374(tools);
+        const details = tools.find(({ name }) => name === "get_workflow_details")!;
+        Object.assign(details.inputSchema as object, {
+          required: ["workflowId", "includePinData"],
+        });
+        const execute = tools.find(({ name }) => name === "execute_workflow")!;
+        Object.assign(execute.annotations as object, { readOnlyHint: true });
+      },
+    });
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    const events: string[] = [];
+    await expect(
+      provider.invoke("n8n.get_workflow_details", { workflowId: "wf" }, invocation(false)),
+    ).rejects.toThrow(/changed .*get_workflow_details/u);
+    await expect(
+      provider.invoke(
+        "n8n.execute_workflow",
+        { workflowId: "wf", executionMode: "manual" },
+        invocation(true, events),
+      ),
+    ).rejects.toThrow(/changed .*execute_workflow/u);
+    expect(events).toEqual([]);
+    expect(mock.requests.some(({ body }) => body?.method === "tools/call")).toBe(false);
+    await provider.close();
+  });
+
   it("pauses only the reviewed tool whose schema or effect metadata drifted", async () => {
     for (const mutateTools of [
       (tools: Record<string, unknown>[]) => {
@@ -995,7 +1126,7 @@ describe("N8nProvider", () => {
       });
       await expect(
         provider.invoke("n8n.search_workflows", { query: "x" }, invocation(false)),
-      ).rejects.toThrow(/not available/u);
+      ).rejects.toThrow(/changed .*search_workflows/u);
       await expect(
         provider.invoke("n8n.search_projects", { limit: 1 }, invocation(false)),
       ).resolves.toMatchObject({ content: [{ type: "text", text: "ok" }] });
@@ -1777,7 +1908,7 @@ describe("N8nProvider", () => {
     expireNextCall = true;
     await expect(
       provider.invoke("n8n.search_projects", { limit: 1 }, invocation(false)),
-    ).rejects.toThrow(/not available/u);
+    ).rejects.toThrow(/changed .*search_projects/u);
     expect(listCalls).toBe(2);
     expect(
       mock.requests.filter(

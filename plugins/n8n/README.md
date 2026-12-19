@@ -55,6 +55,11 @@ Data Tables, Agents, instance activity, and saved building preferences. Write ad
 execution, creation, updates, publishing, and archiving; folder and Data Table changes; building,
 publishing, and chatting with Agents; and installing verified community nodes.
 
+To check a run, call `get_workflow_execution` with its workflow and execution IDs. By default this
+returns status without node data. If requested node data would exceed the Harness result limit,
+the plugin returns execution metadata with `dataOmitted: true`. Use `nodeNames` or `truncateData`
+to narrow the next read. The transport's eight-megabyte response limit still applies.
+
 ## Upstream catalog
 
 The package reviews all 60 tools exposed by n8n 2.41.3. `src/upstream-tools.ts` pins that release's
@@ -62,14 +67,19 @@ tool catalog. The 33 long-standing tools keep hand-written, tighter-bounded sche
 decoded directly from the pinned upstream schemas. Tests hold every reviewed tool to the pinned
 catalog.
 
+For `search_workflows`, `get_workflow_details`, and `execute_workflow`, discovery also recognizes
+the n8n 3.7.4 schemas. They add the optional `availableInMCP` filter, the optional `includePinData`
+flag, and a `workflowInputs` trigger payload respectively. The plugin still accepts only the inputs
+shared with the pinned catalog and checks all four effect hints for each tool.
+
 Every connection initializes Streamable HTTP and compares each returned upstream name, input-schema
 shape, and effect hint against the reviewed catalog before proxying a call. The comparison degrades
 per tool so the connection survives an n8n upgrade:
 
 - Scopes n8n adds later are ignored, and reviewed scopes it stops advertising are skipped.
 - Tools n8n adds later stay unavailable until a plugin update reviews them.
-- A reviewed tool whose schema or effect hints changed is paused on its own and listed in the
-  connection status. The rest keep working.
+- An unrecognized schema or a change in effect hints pauses only the affected tool. Connection
+  status lists paused tools, and calling one reports that a plugin update is needed.
 
 To review a new n8n release, run it with MCP enabled, recapture the catalog, and let the tests point
 at the differences:

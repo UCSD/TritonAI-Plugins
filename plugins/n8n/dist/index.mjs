@@ -10453,6 +10453,7 @@ var METADATA_RESPONSE_BYTES = 128 * 1024;
 var TOKEN_RESPONSE_BYTES = 128 * 1024;
 var MCP_CONTROL_RESPONSE_BYTES = 2 * 1024 * 1024;
 var MCP_TOOL_RESPONSE_BYTES = 8 * 1024 * 1024;
+var HARNESS_RESULT_BYTES = 512 * 1024;
 var MAX_TOKEN_CHARS = 16384;
 var MAX_CLIENT_ID_CHARS = 1024;
 var MAX_SESSION_ID_CHARS = 1024;
@@ -11787,6 +11788,40 @@ function expectedSchema(tool) {
   const document = toJsonSchemaDocument2(tool.input);
   return Object.keys(document.definitions).length > 0 ? { ...document.schema, $defs: document.definitions } : document.schema;
 }
+var WORKFLOW_INPUTS_374 = /* @__PURE__ */ new Map([
+  [
+    "search_workflows",
+    Struct({
+      ...SearchWorkflowsInput.fields,
+      availableInMCP: optionalKey2(Boolean3)
+    })
+  ],
+  [
+    "get_workflow_details",
+    Struct({
+      ...WorkflowDetailsInput.fields,
+      includePinData: optionalKey2(Boolean3)
+    })
+  ],
+  [
+    "execute_workflow",
+    Struct({
+      ...ExecuteWorkflowInput.fields,
+      inputs: optionalKey2(
+        Union2([
+          ...ExecuteWorkflowInput.fields.inputs.schema.members,
+          Struct({ workflowInputs: JsonObject })
+        ])
+      )
+    })
+  ]
+]);
+function matchesReviewedInput(tool, inputSchema) {
+  const actual = schemaContract(inputSchema);
+  if (NodeUtil2.isDeepStrictEqual(actual, schemaContract(expectedSchema(tool)))) return true;
+  const input = WORKFLOW_INPUTS_374.get(tool.upstreamName);
+  return input !== void 0 && NodeUtil2.isDeepStrictEqual(actual, schemaContract(expectedSchema({ input })));
+}
 function validateToolInventory(value) {
   const result2 = asRecord(value, "n8n MCP tools/list result");
   if (!Array.isArray(result2.tools) || result2.tools.length > MAX_MCP_TOOLS) {
@@ -11804,11 +11839,9 @@ function validateToolInventory(value) {
   for (const reviewed of REVIEWED_TOOLS) {
     const upstream = actual.get(reviewed.upstreamName);
     if (!upstream) continue;
-    const upstreamContract = schemaContract(upstream.inputSchema);
-    const reviewedContract = schemaContract(expectedSchema(reviewed));
     const annotations = upstream.annotations;
     const hints = annotations && typeof annotations === "object" && !Array.isArray(annotations) ? annotations : null;
-    if (!NodeUtil2.isDeepStrictEqual(upstreamContract, reviewedContract) || !hints || hints.readOnlyHint !== reviewed.upstreamReadOnly || hints.destructiveHint !== reviewed.destructive || hints.idempotentHint !== reviewed.idempotent || hints.openWorldHint !== reviewed.openWorld) {
+    if (!matchesReviewedInput(reviewed, upstream.inputSchema) || !hints || hints.readOnlyHint !== reviewed.upstreamReadOnly || hints.destructiveHint !== reviewed.destructive || hints.idempotentHint !== reviewed.idempotent || hints.openWorldHint !== reviewed.openWorld) {
       paused.push(reviewed.upstreamName);
       continue;
     }
@@ -11832,6 +11865,24 @@ var MAX_REJECTION_DETAIL_CHARS = 2e3;
 var TOOL_ERROR_AFTER_WRITE_NOTE = "n8n reported that this operation failed. A failed update_workflow call saves nothing, but other writes, such as running a workflow or agent, may have taken effect before failing. Check the current state before you retry.";
 function rejectedToolResult(message) {
   return { isError: true, content: [{ type: "text", text: message }] };
+}
+function boundedExecutionResult(result2) {
+  const structured = result2.structuredContent;
+  if (!structured || typeof structured !== "object" || !("execution" in structured) || !("data" in structured)) {
+    return result2;
+  }
+  const { content: _copy, ...envelope } = result2;
+  if (Buffer.byteLength(JSON.stringify(envelope)) <= HARNESS_RESULT_BYTES) return result2;
+  return {
+    ...envelope,
+    structuredContent: { execution: structured.execution, dataOmitted: true },
+    content: [
+      {
+        type: "text",
+        text: "Execution data was too large to return. Request fewer nodes with nodeNames or fewer items per node with truncateData."
+      }
+    ]
+  };
 }
 var N8nProvider = class {
   id = N8N_PROVIDER_ID;
@@ -12934,6 +12985,11 @@ var N8nProvider = class {
     }
     const assertAvailable = () => {
       if (!this.#availableTools.has(reviewed.upstreamName)) {
+        if (this.#pausedTools.includes(reviewed.upstreamName)) {
+          throw new IntegrationProviderPublicError(
+            `n8n changed the ${reviewed.upstreamName} tool. TritonAI paused it until the n8n plugin is updated.`
+          );
+        }
         throw new IntegrationProviderPublicError(
           "This n8n tool is not available under the connected user's grant or instance configuration."
         );
@@ -12984,7 +13040,7 @@ var N8nProvider = class {
           content: [...content, { type: "text", text: TOOL_ERROR_AFTER_WRITE_NOTE }]
         };
       }
-      return result2;
+      return reviewed.upstreamName === "get_workflow_execution" ? boundedExecutionResult(result2) : result2;
     };
     let failure;
     try {

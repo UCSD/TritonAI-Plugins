@@ -76,6 +76,7 @@ const METADATA_RESPONSE_BYTES = 128 * 1024;
 const TOKEN_RESPONSE_BYTES = 128 * 1024;
 const MCP_CONTROL_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MCP_TOOL_RESPONSE_BYTES = 8 * 1024 * 1024;
+const HARNESS_RESULT_BYTES = 512 * 1024;
 const MAX_TOKEN_CHARS = 16_384;
 const MAX_CLIENT_ID_CHARS = 1_024;
 const MAX_SESSION_ID_CHARS = 1_024;
@@ -1734,6 +1735,47 @@ export function expectedSchema(tool: Pick<ReviewedTool, "input">): unknown {
     : document.schema;
 }
 
+// n8n 3.7.4 accepts these additional inputs. Match the reviewed wire shapes only during
+// discovery. The manifest and invocation decoders keep sending the original, narrower inputs.
+const WORKFLOW_INPUTS_374 = new Map<string, Schema.Decoder<unknown>>([
+  [
+    "search_workflows",
+    Schema.Struct({
+      ...SearchWorkflowsInput.fields,
+      availableInMCP: Schema.optionalKey(Schema.Boolean),
+    }),
+  ],
+  [
+    "get_workflow_details",
+    Schema.Struct({
+      ...WorkflowDetailsInput.fields,
+      includePinData: Schema.optionalKey(Schema.Boolean),
+    }),
+  ],
+  [
+    "execute_workflow",
+    Schema.Struct({
+      ...ExecuteWorkflowInput.fields,
+      inputs: Schema.optionalKey(
+        Schema.Union([
+          ...ExecuteWorkflowInput.fields.inputs.schema.members,
+          Schema.Struct({ workflowInputs: JsonObject }),
+        ]),
+      ),
+    }),
+  ],
+]);
+
+function matchesReviewedInput(tool: ReviewedTool, inputSchema: unknown): boolean {
+  const actual = schemaContract(inputSchema);
+  if (NodeUtil.isDeepStrictEqual(actual, schemaContract(expectedSchema(tool)))) return true;
+  const input = WORKFLOW_INPUTS_374.get(tool.upstreamName);
+  return (
+    input !== undefined &&
+    NodeUtil.isDeepStrictEqual(actual, schemaContract(expectedSchema({ input })))
+  );
+}
+
 interface ToolInventory {
   readonly available: ReadonlySet<string>;
   readonly paused: ReadonlyArray<string>;
@@ -1760,15 +1802,13 @@ export function validateToolInventory(value: unknown): ToolInventory {
   for (const reviewed of REVIEWED_TOOLS) {
     const upstream = actual.get(reviewed.upstreamName);
     if (!upstream) continue;
-    const upstreamContract = schemaContract(upstream.inputSchema);
-    const reviewedContract = schemaContract(expectedSchema(reviewed));
     const annotations = upstream.annotations;
     const hints =
       annotations && typeof annotations === "object" && !Array.isArray(annotations)
         ? (annotations as Record<string, unknown>)
         : null;
     if (
-      !NodeUtil.isDeepStrictEqual(upstreamContract, reviewedContract) ||
+      !matchesReviewedInput(reviewed, upstream.inputSchema) ||
       !hints ||
       hints.readOnlyHint !== reviewed.upstreamReadOnly ||
       hints.destructiveHint !== reviewed.destructive ||
@@ -1806,6 +1846,32 @@ const TOOL_ERROR_AFTER_WRITE_NOTE =
 
 function rejectedToolResult(message: string): JsonObject {
   return { isError: true, content: [{ type: "text", text: message }] };
+}
+
+function boundedExecutionResult(result: JsonObject): JsonObject {
+  const structured = result.structuredContent;
+  if (
+    !structured ||
+    typeof structured !== "object" ||
+    !("execution" in structured) ||
+    !("data" in structured)
+  ) {
+    return result;
+  }
+  // n8n repeats the execution as text. Harness removes that copy before applying its size
+  // limit, then omits the entire result if it still exceeds the limit, including the status.
+  const { content: _copy, ...envelope } = result;
+  if (Buffer.byteLength(JSON.stringify(envelope)) <= HARNESS_RESULT_BYTES) return result;
+  return {
+    ...envelope,
+    structuredContent: { execution: structured.execution, dataOmitted: true },
+    content: [
+      {
+        type: "text",
+        text: "Execution data was too large to return. Request fewer nodes with nodeNames or fewer items per node with truncateData.",
+      },
+    ],
+  };
 }
 
 export class N8nProvider implements IntegrationProvider {
@@ -3159,6 +3225,11 @@ export class N8nProvider implements IntegrationProvider {
     }
     const assertAvailable = () => {
       if (!this.#availableTools.has(reviewed.upstreamName)) {
+        if (this.#pausedTools.includes(reviewed.upstreamName)) {
+          throw new IntegrationProviderPublicError(
+            `n8n changed the ${reviewed.upstreamName} tool. TritonAI paused it until the n8n plugin is updated.`,
+          );
+        }
         throw new IntegrationProviderPublicError(
           "This n8n tool is not available under the connected user's grant or instance configuration.",
         );
@@ -3225,7 +3296,9 @@ export class N8nProvider implements IntegrationProvider {
           content: [...content, { type: "text", text: TOOL_ERROR_AFTER_WRITE_NOTE }],
         } as JsonValue;
       }
-      return result as JsonValue;
+      return reviewed.upstreamName === "get_workflow_execution"
+        ? boundedExecutionResult(result as JsonObject)
+        : (result as JsonValue);
     };
     let failure: unknown;
     try {
