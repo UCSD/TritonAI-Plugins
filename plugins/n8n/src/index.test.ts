@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import manifest from "../.tritonai-plugin/plugin.json" with { type: "json" };
-import { N8N_TOOLS } from "./N8nProvider.ts";
+import { N8N_TOOLS, type ReviewedTool } from "./N8nProvider.ts";
 import type { IntegrationSecretStore } from "./host-contract.ts";
 import { createIntegrationProvider } from "./index.ts";
 
@@ -12,6 +12,7 @@ const sdkManifest = manifest as unknown as {
   readonly tools: readonly {
     readonly name: string;
     readonly description: string;
+    readonly capabilities: readonly string[];
     readonly effect: "read" | "write";
     readonly destructive: boolean;
     readonly idempotent: boolean;
@@ -54,6 +55,7 @@ describe("n8n SDK plugin factory", () => {
         ({
           name,
           description,
+          capabilities,
           effect,
           destructive,
           idempotent,
@@ -62,6 +64,7 @@ describe("n8n SDK plugin factory", () => {
         }) => ({
           name,
           description,
+          capabilities,
           effect,
           destructive,
           idempotent,
@@ -73,6 +76,7 @@ describe("n8n SDK plugin factory", () => {
       N8N_TOOLS.map((tool) => ({
         name: tool.name,
         description: tool.description,
+        capabilities: [(tool as ReviewedTool).capability],
         effect: tool.readOnly ? "read" : "write",
         destructive: tool.destructive,
         idempotent: tool.idempotent,

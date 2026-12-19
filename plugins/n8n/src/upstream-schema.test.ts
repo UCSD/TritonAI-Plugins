@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { decoderFromJsonSchema, mergeAllOfMembers } from "./upstream-schema.ts";
+import { decoderFromJsonSchema, decoderSchema, mergeAllOfMembers } from "./upstream-schema.ts";
 
 const decode = (schema: Record<string, unknown>, input: unknown) =>
   Schema.decodeUnknownPromise(decoderFromJsonSchema(schema) as Schema.Decoder<unknown>)(input, {
@@ -9,6 +9,21 @@ const decode = (schema: Record<string, unknown>, input: unknown) =>
   });
 
 describe("upstream schema decoding", () => {
+  it("only projects disjoint oneOf branches and the reviewed JSON definition", () => {
+    const member = (kind: string) => ({
+      type: "object",
+      required: ["kind"],
+      properties: { kind: { type: "string", const: kind } },
+    });
+    const branches = [member("a"), member("b")];
+    expect(decoderSchema({ oneOf: branches })).toEqual({ anyOf: branches });
+    expect(() => decoderSchema({ oneOf: [member("a"), member("a")] })).toThrow(/Ambiguous/u);
+    expect(() => decoderSchema({ $ref: "#/$defs/__schema0" })).toThrow(/reference/u);
+    expect(() =>
+      decoderSchema({ $defs: { __schema0: { type: "string" } }, $ref: "#/$defs/__schema0" }),
+    ).toThrow(/definitions/u);
+  });
+
   it("keeps every constraint an allOf member adds", async () => {
     const schema = {
       type: "object",

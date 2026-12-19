@@ -7,11 +7,12 @@ export interface UpstreamToolSnapshot {
   readonly title: string;
   readonly annotations: {
     readonly readOnlyHint: boolean;
-    readonly destructiveHint: boolean;
-    readonly idempotentHint: boolean;
+    readonly destructiveHint?: boolean;
+    readonly idempotentHint?: boolean;
     readonly openWorldHint: boolean;
   };
   readonly inputSchema: JsonSchema;
+  readonly _meta?: { readonly ui: { readonly visibility: ReadonlyArray<string> } };
 }
 
 type JsonSchema = { readonly [key: string]: unknown };
@@ -27,6 +28,68 @@ function asSchema(value: unknown, path: string): JsonSchema {
     throw new Error(`n8n upstream schema at ${path} is not an object.`);
   }
   return value as JsonSchema;
+}
+
+// n8n uses a recursive definition for a fixed workflow-tool input on an Agent. The
+// invocation boundary already enforces finite, bounded JSON. Only that exact definition
+// can be represented by an unconstrained JSON value here.
+const jsonRef = { $ref: "#/$defs/__schema0" };
+const jsonDefinitions = {
+  __schema0: {
+    anyOf: [
+      { type: "string" },
+      { type: "number" },
+      { type: "boolean" },
+      { type: "null" },
+      { type: "object", propertyNames: { type: "string" }, additionalProperties: jsonRef },
+      { type: "array", items: jsonRef },
+    ],
+  },
+};
+
+// Effect emits anyOf for unions. This preserves oneOf only when a required literal
+// distinguishes each branch. Keep the unmodified wire schema for discovery.
+export function decoderSchema(input: JsonSchema): JsonSchema {
+  const { $defs, ...root } = input;
+  if ($defs !== undefined && !NodeUtil.isDeepStrictEqual($defs, jsonDefinitions)) {
+    throw new Error("Unsupported n8n input definitions.");
+  }
+  function visit(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(visit);
+    if (!plainRecord(value)) return value;
+    if (typeof value.$ref === "string") {
+      if ($defs && NodeUtil.isDeepStrictEqual(value, jsonRef)) return {};
+      throw new Error("Unsupported n8n input reference.");
+    }
+    if (Array.isArray(value.oneOf)) {
+      const branches = value.oneOf as unknown[];
+      const first = branches[0];
+      const disjoint =
+        plainRecord(first) &&
+        Array.isArray(first.required) &&
+        first.required.some((key: string) => {
+          const literals = new Set<unknown>();
+          for (const member of branches) {
+            if (
+              !plainRecord(member) ||
+              !Array.isArray(member.required) ||
+              !member.required.includes(key) ||
+              !plainRecord(member.properties)
+            )
+              return false;
+            const field = member.properties[key];
+            if (!plainRecord(field) || !Object.hasOwn(field, "const")) return false;
+            literals.add(field.const);
+          }
+          return literals.size === branches.length;
+        });
+      if (!disjoint || "anyOf" in value) throw new Error("Ambiguous n8n input union.");
+      const { oneOf, ...rest } = value;
+      return visit({ ...rest, anyOf: oneOf });
+    }
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, visit(child)]));
+  }
+  return visit(root) as JsonSchema;
 }
 
 function numberKeyword(schema: JsonSchema, key: string): number | undefined {
@@ -54,6 +117,16 @@ const ANNOTATIONS = new Set(["$comment", "default", "description", "examples", "
 
 function plainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// MCP Apps can reserve a tool for an interactive view. Harness exposes model tools only.
+export function modelVisible(meta: unknown): boolean {
+  if (meta === undefined) return true;
+  if (!plainRecord(meta)) return false;
+  if (meta.ui === undefined) return true;
+  if (!plainRecord(meta.ui)) return false;
+  const visibility = meta.ui.visibility;
+  return visibility === undefined || (Array.isArray(visibility) && visibility.includes("model"));
 }
 
 /**

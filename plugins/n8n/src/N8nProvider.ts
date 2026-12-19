@@ -19,7 +19,13 @@ import {
   type JsonObject,
   type JsonValue,
 } from "./host-contract.js";
-import { EmptyInput, decoderFromJsonSchema, mergeAllOfMembers } from "./upstream-schema.js";
+import {
+  EmptyInput,
+  decoderFromJsonSchema,
+  decoderSchema,
+  mergeAllOfMembers,
+  modelVisible,
+} from "./upstream-schema.js";
 import { UPSTREAM_TOOLS } from "./upstream-tools.js";
 
 export const N8N_PROVIDER_ID = "n8n";
@@ -88,26 +94,34 @@ const MAX_MCP_TOOLS = 256;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-// Every MCP scope n8n 2.41.3 can grant. n8n grows this list as it adds MCP features, so discovery
+// Every MCP scope n8n 3.7.4 can grant. n8n grows this list as it adds MCP features, so discovery
 // treats the advertised list as a menu: reviewed scopes it offers are requested, reviewed scopes
 // it omits (for example, agent scopes while the agents module is off) are skipped, and scopes
 // this plugin has not reviewed yet are ignored until a plugin update exposes their tools.
 const READ_OAUTH_SCOPES = [
   "agent:read",
   "aiPreference:read",
+  "breakingChanges:list",
   "credential:read",
   "dataTable:read",
   "execution:read",
+  "mcpServer:read",
   "project:read",
+  "skill:read",
   "tag:read",
   "workflow:read",
 ] as const;
 const WRITE_OAUTH_SCOPES = [
   "agent:execute",
   "agent:write",
+  "aiPreference:write",
+  "breakingChanges:migrate",
   "communityPackage:install",
+  "credential:update",
   "dataTable:write",
+  "mcpServer:write",
   "project:write",
+  "skill:write",
   "workflow:execute",
   "workflow:write",
 ] as const;
@@ -153,7 +167,7 @@ const JsonObject = Schema.Record(
   Schema.Unknown,
 );
 
-const SearchWorkflowsInput = Schema.Struct({
+const LegacySearchWorkflowsInput = Schema.Struct({
   query: OptionalQuery,
   projectId: OptionalProjectId,
   tags: Schema.optionalKey(
@@ -173,10 +187,26 @@ const SearchWorkflowsInput = Schema.Struct({
   folderId: OptionalFolderId,
   includeSubfolders: Schema.optionalKey(Schema.Boolean),
 });
+const SearchWorkflowsInput = Schema.Struct({
+  ...LegacySearchWorkflowsInput.fields,
+  availableInMCP: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: "Filter by MCP access. Omit to include workflows without MCP access.",
+    }),
+  ),
+});
 const WorkflowIdInput = Schema.Struct({ workflowId: BoundedId });
-const WorkflowDetailsInput = Schema.Struct({
+const LegacyWorkflowDetailsInput = Schema.Struct({
   workflowId: BoundedId,
   detailLevel: Schema.optionalKey(Schema.Literals(["full", "execution"])),
+});
+const WorkflowDetailsInput = Schema.Struct({
+  ...LegacyWorkflowDetailsInput.fields,
+  includePinData: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: "Include pinned outputs only when their content is needed. Defaults to false.",
+    }),
+  ),
 });
 const WorkflowHistoryInput = Schema.Struct({
   workflowId: BoundedId,
@@ -184,7 +214,7 @@ const WorkflowHistoryInput = Schema.Struct({
   offset: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100_000 }))),
 });
 const WorkflowVersionInput = Schema.Struct({ workflowId: BoundedId, versionId: BoundedId });
-const ExecuteWorkflowInput = Schema.Struct({
+const LegacyExecuteWorkflowInput = Schema.Struct({
   workflowId: BoundedId.annotate({ description: "ID of the workflow to execute." }),
   executionMode: Schema.Literals(["manual", "production"]).annotate({
     description:
@@ -224,9 +254,22 @@ const ExecuteWorkflowInput = Schema.Struct({
           ),
         }).annotate({ description: "Input for webhook-based workflows." }),
       }),
+    ]),
+  ),
+});
+const ExecuteWorkflowInput = Schema.Struct({
+  ...LegacyExecuteWorkflowInput.fields,
+  inputs: Schema.optionalKey(
+    Schema.Union([
+      ...LegacyExecuteWorkflowInput.fields.inputs.schema.members,
+      Schema.Struct({
+        workflowInputs: JsonObject.annotate({
+          description: "Named values for an Execute Workflow Trigger.",
+        }),
+      }),
     ]).annotate({
       description:
-        "Trigger payload. Required for webhook, chat, and form triggers; omit for schedule and manual triggers. get_workflow_details shows each trigger's expected payload.",
+        "Match the selected trigger's input shape from get_workflow_details. Omit for schedule and manual triggers.",
     }),
   ),
 });
@@ -250,9 +293,22 @@ const TestWorkflowInput = Schema.Struct({
     }),
   ),
 });
-const PublishWorkflowInput = Schema.Struct({
+const LegacyPublishWorkflowInput = Schema.Struct({
   workflowId: BoundedId,
   versionId: Schema.optionalKey(BoundedId),
+});
+const PublishWorkflowInput = Schema.Struct({
+  ...LegacyPublishWorkflowInput.fields,
+  name: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(128)).annotate({
+      description: "Published version name. Replaces any existing name.",
+    }),
+  ),
+  description: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(2048)).annotate({
+      description: "Published version description. Replaces any existing description.",
+    }),
+  ),
 });
 const SearchProjectsInput = Schema.Struct({
   query: OptionalQuery,
@@ -260,6 +316,7 @@ const SearchProjectsInput = Schema.Struct({
   limit: OptionalLimit100,
 });
 const SearchFoldersInput = Schema.Struct({
+  resourceType: Schema.optionalKey(Schema.Literals(["workflow", "agent"])),
   projectId: BoundedId,
   query: OptionalQuery,
   limit: OptionalLimit100,
@@ -313,6 +370,11 @@ const ListCredentialsInput = Schema.Struct({
 const GetSdkReferenceInput = Schema.Struct({
   section: Schema.optionalKey(
     Schema.Literals([
+      "nodes",
+      "wiring",
+      "parameters",
+      "ai",
+      "language",
       "patterns",
       "patterns_detailed",
       "expressions",
@@ -436,6 +498,9 @@ const NewNode = Schema.Struct({
   credentials: Schema.optionalKey(NodeCredentials),
   disabled: Schema.optionalKey(
     Schema.Boolean.annotate({ description: "Add the node in a disabled state." }),
+  ),
+  notesInFlow: Schema.optionalKey(
+    Schema.Boolean.annotate({ description: "Display notes on the canvas." }),
   ),
   notes: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(16_384)).annotate({
@@ -563,6 +628,9 @@ const UpdateOperation = Schema.Struct({
     "setNodeCredential",
     "setNodePosition",
     "setNodeDisabled",
+    "setNodeNotes",
+    "setNodePinData",
+    "removeNodePinData",
     "setNodeSettings",
     "setWorkflowMetadata",
     "setWorkflowSettings",
@@ -576,6 +644,19 @@ const UpdateOperation = Schema.Struct({
   nodeName: Schema.optionalKey(
     BoundedText.annotate({
       description: "For node-targeted ops such as updateNodeParameters: the existing node's name.",
+    }),
+  ),
+  notes: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(16_384)).annotate({
+      description: "For setNodeNotes, the new notes. An empty string clears them.",
+    }),
+  ),
+  notesInFlow: Schema.optionalKey(
+    Schema.Boolean.annotate({ description: "For setNodeNotes, show the notes on the canvas." }),
+  ),
+  items: Schema.optionalKey(
+    Schema.Array(JsonObject).check(Schema.isMaxLength(1_000)).annotate({
+      description: 'For setNodePinData, pinned output items, each with a "json" object.',
     }),
   ),
   node: Schema.optionalKey(NewNode.annotate({ description: "For addNode: the node to add." })),
@@ -813,10 +894,10 @@ const HAND_REVIEWED_TOOLS = [
   ),
   reviewedTool(
     "test_workflow",
-    "Test workflow logic with bounded pin data.",
+    "Test a workflow with pinned inputs. Unpinned nodes can contact live services.",
     TestWorkflowInput,
     "write",
-    { readOnly: false, destructive: true, idempotent: false },
+    { readOnly: false, destructive: true, idempotent: false, openWorld: true },
   ),
   reviewedTool(
     "prepare_workflow_pin_data",
@@ -826,17 +907,17 @@ const HAND_REVIEWED_TOOLS = [
   ),
   reviewedTool(
     "publish_workflow",
-    "Publish an accessible workflow version.",
+    "Publish a workflow version and enable its live triggers.",
     PublishWorkflowInput,
     "write",
-    { readOnly: false, idempotent: true },
+    { readOnly: false, idempotent: true, openWorld: true },
   ),
   reviewedTool(
     "unpublish_workflow",
-    "Unpublish an accessible workflow.",
+    "Unpublish a workflow and stop its live triggers.",
     WorkflowIdInput,
     "write",
-    { readOnly: false, idempotent: true },
+    { readOnly: false, destructive: true, idempotent: true, openWorld: true },
   ),
   reviewedTool(
     "search_projects",
@@ -1010,12 +1091,17 @@ function upstreamTool(
   return reviewedTool(
     upstreamName,
     description,
-    decoderFromJsonSchema(upstream.inputSchema, upstreamName) as Schema.Decoder<unknown>,
+    upstreamName === "list_skill_sources"
+      ? EmptyInput
+      : (decoderFromJsonSchema(
+          decoderSchema(upstream.inputSchema),
+          upstreamName,
+        ) as Schema.Decoder<unknown>),
     capability,
     {
       readOnly: upstream.annotations.readOnlyHint,
-      destructive: upstream.annotations.destructiveHint,
-      idempotent: upstream.annotations.idempotentHint,
+      destructive: upstream.annotations.destructiveHint ?? false,
+      idempotent: upstream.annotations.idempotentHint ?? false,
       openWorld: upstream.annotations.openWorldHint,
       requireApproval: options.requireApproval,
     },
@@ -1023,6 +1109,132 @@ function upstreamTool(
 }
 
 const UPSTREAM_REVIEWED_TOOLS = [
+  upstreamTool(
+    "get_dependencies",
+    "Find what uses a workflow, credential, or Data Table and what a workflow uses.",
+    "read",
+  ),
+  upstreamTool(
+    "open_workflow_form",
+    "Inspect a workflow form and optionally prefill values without submitting it.",
+    "write",
+  ),
+  upstreamTool(
+    "update_credential_description",
+    "Replace a credential description only at the user's explicit request. Never include secrets.",
+    "write",
+  ),
+  upstreamTool(
+    "save_user_preference",
+    "Save a personal preference for future n8n assistance.",
+    "write",
+  ),
+  upstreamTool(
+    "update_user_preference",
+    "Change a saved n8n preference or whom it applies to.",
+    "write",
+  ),
+  upstreamTool(
+    "undo_user_preference",
+    "Remove a preference previously saved for the user.",
+    "write",
+  ),
+  upstreamTool(
+    "search_n8n_skills",
+    "Search accessible n8n skills and discover which an Agent can use.",
+    "read",
+  ),
+  upstreamTool(
+    "get_skill",
+    "Read an n8n skill, its content hash, or a bounded part of a reference.",
+    "read",
+  ),
+  upstreamTool("create_skill", "Create a reusable n8n skill in the selected scope.", "write"),
+  upstreamTool(
+    "update_skill",
+    "Change an n8n skill using its current hash for content edits.",
+    "write",
+  ),
+  upstreamTool("delete_skill", "Permanently delete an unused n8n skill.", "write"),
+  upstreamTool("list_skill_sources", "List accessible skill sources and sync status.", "read"),
+  upstreamTool(
+    "discover_skill_source",
+    "Contact a public GitHub source to preview skills before import.",
+    "write",
+    { requireApproval: true },
+  ),
+  upstreamTool(
+    "import_skills_from_source",
+    "Connect a public GitHub source and import the selected skills at a reviewed revision.",
+    "write",
+  ),
+  upstreamTool(
+    "get_migration_report",
+    "Read the n8n upgrade report and outstanding breaking changes.",
+    "read",
+  ),
+  upstreamTool(
+    "get_migration_findings",
+    "Read affected workflows, nodes, and migration recommendations.",
+    "read",
+  ),
+  upstreamTool("migrate_workflow", "Apply one built-in migration fix to one workflow.", "write"),
+  upstreamTool(
+    "set_migration_finding_status",
+    "Change the status of one workflow migration finding.",
+    "write",
+  ),
+  upstreamTool(
+    "list_custom_mcp_servers",
+    "List accessible custom MCP servers, optionally within a project.",
+    "read",
+  ),
+  upstreamTool(
+    "get_custom_mcp_server",
+    "Read one custom MCP server and inspect its configured tools.",
+    "read",
+  ),
+  upstreamTool(
+    "list_custom_mcp_server_tool_candidates",
+    "Find eligible workflows or Agents in a custom MCP server's project.",
+    "write",
+  ),
+  upstreamTool("create_custom_mcp_server", "Create a custom MCP server in a project.", "write"),
+  upstreamTool(
+    "update_custom_mcp_server",
+    "Change a custom MCP server's metadata or client-facing URL.",
+    "write",
+  ),
+  upstreamTool(
+    "delete_custom_mcp_server",
+    "Delete a custom MCP server and disconnect its clients.",
+    "write",
+  ),
+  upstreamTool(
+    "add_custom_mcp_server_workflow_tools",
+    "Expose selected project workflows as tools on a custom MCP server.",
+    "write",
+  ),
+  upstreamTool(
+    "add_custom_mcp_server_agent_tool",
+    "Expose a project Agent as a tool on a custom MCP server.",
+    "write",
+  ),
+  upstreamTool(
+    "add_custom_mcp_server_node_tool",
+    "Expose a configured node as a tool on a custom MCP server.",
+    "write",
+  ),
+  upstreamTool(
+    "update_custom_mcp_server_tool",
+    "Change a tool exposed by a custom MCP server.",
+    "write",
+  ),
+  upstreamTool(
+    "remove_custom_mcp_server_tool",
+    "Remove a tool from a custom MCP server without deleting its source.",
+    "write",
+  ),
   upstreamTool(
     "get_workflow_versions_diff",
     "Compare two saved versions of one accessible workflow.",
@@ -1033,7 +1245,18 @@ const UPSTREAM_REVIEWED_TOOLS = [
     "Move accessible workflows into a folder or to the project root.",
     "write",
   ),
-  upstreamTool("create_folder", "Create a folder in an accessible project.", "write"),
+  reviewedTool(
+    "create_folder",
+    "Create a workflow or Agent folder in an accessible project.",
+    Schema.Struct({
+      resourceType: SearchFoldersInput.fields.resourceType,
+      projectId: BoundedId,
+      name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+      parentFolderId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(36))),
+    }),
+    "write",
+    { readOnly: false },
+  ),
   upstreamTool("update_folder", "Rename a folder or move it within its project.", "write"),
   upstreamTool(
     "get_data_table_rows",
@@ -1103,7 +1326,14 @@ const UPSTREAM_REVIEWED_TOOLS = [
     "write",
   ),
   upstreamTool("revert_agent", "Restore an Agent draft from a published version.", "write"),
-  upstreamTool("delete_agent", "Permanently delete an Agent and its resources.", "write"),
+  upstreamTool(
+    "archive_agent",
+    "Unpublish and archive an Agent. The user can restore it in n8n.",
+    "write",
+  ),
+  upstreamTool("move_agent", "Move an Agent within its project or to the project root.", "write"),
+  upstreamTool("list_agent_sessions", "List recorded sessions for an accessible Agent.", "read"),
+  upstreamTool("get_agent_session", "Read a bounded transcript of one Agent session.", "read"),
   upstreamTool(
     "publish_agent",
     "Publish an Agent draft, or republish one of its earlier versions.",
@@ -1610,6 +1840,20 @@ export function schemaContract(
     );
   }
   const normalized: Record<string, unknown> = {};
+  // Preserve constraints on map values (notably Agent workflow-tool input bindings).
+  // Unconstrained records and empty schemas have no nested contract to compare.
+  // Effect represents a map with a bounded key pattern using patternProperties.
+  const patterns =
+    record.patternProperties && typeof record.patternProperties === "object"
+      ? Object.values(record.patternProperties)
+      : [];
+  const mapValue = patterns.length === 1 ? patterns[0] : record.additionalProperties;
+  if (mapValue && typeof mapValue === "object") {
+    const contract = schemaContract(mapValue, root, activeReferences);
+    if (contract && typeof contract === "object" && Object.keys(contract).length > 0) {
+      normalized.additionalProperties = contract;
+    }
+  }
   for (const key of Object.keys(record)
     .filter((entry) => STRUCTURAL_SCHEMA_KEYS.has(entry))
     .toSorted()) {
@@ -1651,30 +1895,26 @@ export function schemaContract(
   if (Array.isArray(record.prefixItems) && !("type" in normalized)) {
     normalized.type = "array";
   }
-  if (
-    Array.isArray(normalized.anyOf) &&
-    normalized.anyOf.every(
-      (entry) =>
-        entry &&
-        typeof entry === "object" &&
-        !Array.isArray(entry) &&
-        (entry as Record<string, unknown>).type === "string" &&
-        Array.isArray((entry as Record<string, unknown>).enum) &&
-        ((entry as Record<string, unknown>).enum as unknown[]).every(
-          (value) => typeof value === "string",
-        ) &&
-        Object.keys(entry as Record<string, unknown>).every(
-          (key) => key === "type" || key === "enum",
-        ),
-    )
-  ) {
-    normalized.type = "string";
-    normalized.enum = [
-      ...new Set(
-        normalized.anyOf.flatMap((entry) => (entry as { readonly enum: readonly string[] }).enum),
-      ),
-    ].toSorted();
-    delete normalized.anyOf;
+  // Zod can emit a list of typed literals as separate branches. Effect emits a
+  // single enum for the same input, including numeric Agent expiry intervals.
+  const alternatives = normalized.anyOf;
+  if (Array.isArray(alternatives) && alternatives.length > 0) {
+    const type = alternatives[0]?.type;
+    if (
+      (type === "string" || type === "number") &&
+      alternatives.every(
+        (entry) =>
+          entry?.type === type &&
+          Array.isArray(entry.enum) &&
+          entry.enum.every((value: unknown) => typeof value === type) &&
+          Object.keys(entry).every((key) => key === "type" || key === "enum"),
+      )
+    ) {
+      normalized.type = type;
+      const values = [...new Set(alternatives.flatMap((entry) => entry.enum))];
+      normalized.enum = type === "string" ? values.toSorted() : values;
+      delete normalized.anyOf;
+    }
   }
   return normalized;
 }
@@ -1735,48 +1975,37 @@ export function expectedSchema(tool: Pick<ReviewedTool, "input">): unknown {
     : document.schema;
 }
 
-// n8n 3.7.4 accepts these additional inputs. Match the reviewed wire shapes only during
-// discovery. The manifest and invocation decoders keep sending the original, narrower inputs.
-const WORKFLOW_INPUTS_374 = new Map<string, Schema.Decoder<unknown>>([
-  [
-    "search_workflows",
-    Schema.Struct({
-      ...SearchWorkflowsInput.fields,
-      availableInMCP: Schema.optionalKey(Schema.Boolean),
-    }),
-  ],
+// Only these earlier workflow contracts are interchangeable. Keep the more protective
+// current Harness effects, and reject new arguments before committing on an older server.
+const LEGACY_WORKFLOWS = new Map<
+  string,
+  { input: Schema.Decoder<unknown>; openWorld: boolean; destructive: boolean }
+>([
+  ["search_workflows", { input: LegacySearchWorkflowsInput, openWorld: false, destructive: false }],
   [
     "get_workflow_details",
-    Schema.Struct({
-      ...WorkflowDetailsInput.fields,
-      includePinData: Schema.optionalKey(Schema.Boolean),
-    }),
+    { input: LegacyWorkflowDetailsInput, openWorld: false, destructive: false },
   ],
-  [
-    "execute_workflow",
-    Schema.Struct({
-      ...ExecuteWorkflowInput.fields,
-      inputs: Schema.optionalKey(
-        Schema.Union([
-          ...ExecuteWorkflowInput.fields.inputs.schema.members,
-          Schema.Struct({ workflowInputs: JsonObject }),
-        ]),
-      ),
-    }),
-  ],
+  ["execute_workflow", { input: LegacyExecuteWorkflowInput, openWorld: true, destructive: true }],
+  ["test_workflow", { input: TestWorkflowInput, openWorld: false, destructive: true }],
+  ["publish_workflow", { input: LegacyPublishWorkflowInput, openWorld: false, destructive: false }],
+  ["unpublish_workflow", { input: WorkflowIdInput, openWorld: false, destructive: false }],
 ]);
 
-function matchesReviewedInput(tool: ReviewedTool, inputSchema: unknown): boolean {
-  const actual = schemaContract(inputSchema);
-  if (NodeUtil.isDeepStrictEqual(actual, schemaContract(expectedSchema(tool)))) return true;
-  const input = WORKFLOW_INPUTS_374.get(tool.upstreamName);
+function matchesHints(
+  actual: Record<string, unknown>,
+  expected: (typeof UPSTREAM_TOOLS)[number]["annotations"],
+) {
   return (
-    input !== undefined &&
-    NodeUtil.isDeepStrictEqual(actual, schemaContract(expectedSchema({ input })))
+    actual.readOnlyHint === expected.readOnlyHint &&
+    actual.destructiveHint === expected.destructiveHint &&
+    actual.idempotentHint === expected.idempotentHint &&
+    actual.openWorldHint === expected.openWorldHint
   );
 }
 
 interface ToolInventory {
+  readonly legacy: ReadonlySet<string>;
   readonly available: ReadonlySet<string>;
   readonly paused: ReadonlyArray<string>;
 }
@@ -1798,25 +2027,42 @@ export function validateToolInventory(value: unknown): ToolInventory {
     actual.set(name, tool);
   }
   const available = new Set<string>();
+  const legacy = new Set<string>();
   const paused: string[] = [];
   for (const reviewed of REVIEWED_TOOLS) {
     const upstream = actual.get(reviewed.upstreamName);
     if (!upstream) continue;
+    if (!modelVisible(upstream._meta)) {
+      paused.push(reviewed.upstreamName);
+      continue;
+    }
     const annotations = upstream.annotations;
     const hints =
       annotations && typeof annotations === "object" && !Array.isArray(annotations)
         ? (annotations as Record<string, unknown>)
         : null;
+    const pinned = UPSTREAM_TOOL_BY_NAME.get(reviewed.upstreamName)!;
+    const actualInput = schemaContract(upstream.inputSchema);
     if (
-      !matchesReviewedInput(reviewed, upstream.inputSchema) ||
       !hints ||
-      hints.readOnlyHint !== reviewed.upstreamReadOnly ||
-      hints.destructiveHint !== reviewed.destructive ||
-      hints.idempotentHint !== reviewed.idempotent ||
-      hints.openWorldHint !== reviewed.openWorld
+      !matchesHints(hints, pinned.annotations) ||
+      !NodeUtil.isDeepStrictEqual(actualInput, schemaContract(pinned.inputSchema))
     ) {
-      paused.push(reviewed.upstreamName);
-      continue;
+      const previous = LEGACY_WORKFLOWS.get(reviewed.upstreamName);
+      if (
+        !previous ||
+        !hints ||
+        !matchesHints(hints, {
+          ...pinned.annotations,
+          destructiveHint: previous.destructive,
+          openWorldHint: previous.openWorld,
+        }) ||
+        !NodeUtil.isDeepStrictEqual(actualInput, schemaContract(expectedSchema(previous)))
+      ) {
+        paused.push(reviewed.upstreamName);
+        continue;
+      }
+      legacy.add(reviewed.upstreamName);
     }
     available.add(reviewed.upstreamName);
   }
@@ -1827,7 +2073,7 @@ export function validateToolInventory(value: unknown): ToolInventory {
         : "n8n MCP no longer offers any tools from the reviewed catalog. Update the TritonAI n8n plugin before use.",
     );
   }
-  return { available, paused: paused.toSorted() };
+  return { available, legacy, paused: paused.toSorted() };
 }
 
 class SessionInvalidError extends Error {}
@@ -1890,6 +2136,7 @@ export class N8nProvider implements IntegrationProvider {
   #sessionId: string | null = null;
   #sessionVerified = false;
   #availableTools: ReadonlySet<string> = new Set();
+  #legacyTools: ReadonlySet<string> = new Set();
   #pausedTools: ReadonlyArray<string> = [];
   #generation = 0;
   #connectAttempt = 0;
@@ -2537,6 +2784,7 @@ export class N8nProvider implements IntegrationProvider {
       if (cursor !== undefined) throw new Error("n8n MCP tool inventory pagination is too large.");
       const inventory = validateToolInventory({ tools: collected });
       this.#availableTools = inventory.available;
+      this.#legacyTools = inventory.legacy;
       this.#pausedTools = inventory.paused;
       this.#sessionVerified = true;
     });
@@ -3224,6 +3472,16 @@ export class N8nProvider implements IntegrationProvider {
       );
     }
     const assertAvailable = () => {
+      if (
+        this.#legacyTools.has(reviewed.upstreamName) &&
+        Schema.decodeUnknownExit(LEGACY_WORKFLOWS.get(reviewed.upstreamName)!.input, {
+          onExcessProperty: "error",
+        })(decoded)._tag === "Failure"
+      ) {
+        throw new IntegrationProviderPublicError(
+          "This n8n server does not support these newer workflow inputs.",
+        );
+      }
       if (!this.#availableTools.has(reviewed.upstreamName)) {
         if (this.#pausedTools.includes(reviewed.upstreamName)) {
           throw new IntegrationProviderPublicError(
@@ -3231,7 +3489,7 @@ export class N8nProvider implements IntegrationProvider {
           );
         }
         throw new IntegrationProviderPublicError(
-          "This n8n tool is not available under the connected user's grant or instance configuration.",
+          "This n8n tool is not available under the connected user's grant or instance configuration. Disconnect and reconnect to grant newly added scopes if needed.",
         );
       }
     };
@@ -3295,6 +3553,19 @@ export class N8nProvider implements IntegrationProvider {
           isError: true,
           content: [...content, { type: "text", text: TOOL_ERROR_AFTER_WRITE_NOTE }],
         } as JsonValue;
+      }
+      // The upstream text assumes an MCP App was rendered. The SDK delivers structured
+      // fields in chat, so use n8n's documented non-App confirmation path.
+      if (reviewed.upstreamName === "open_workflow_form" && structured) {
+        return {
+          ...result,
+          content: [
+            {
+              type: "text",
+              text: "Show the form fields and proposed values in chat. After the user confirms, use execute_workflow with inputs.formData.",
+            },
+          ],
+        } as JsonObject;
       }
       return reviewed.upstreamName === "get_workflow_execution"
         ? boundedExecutionResult(result as JsonObject)

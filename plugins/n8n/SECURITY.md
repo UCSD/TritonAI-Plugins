@@ -8,7 +8,12 @@ only through the SDK's package-scoped secret facade.
 The local manifest, tool schemas, and effect classification are authoritative. Upstream tool
 discovery can verify the reviewed contract but cannot add tools, broaden schemas, or downgrade a
 write into a read. n8n remains the resource authorization boundary for the connected user's own
-account. The SDK host remains the approval and commit-admission boundary for writes. A write whose
+account. App-only tools are excluded, including the form's private submit action. The plugin
+checks visibility again at session discovery. It requires write approval for skill-source discovery
+and Agent MCP verification because they contact a caller-selected destination. Executions,
+tests, publication changes, and source imports can reach external systems.
+
+The SDK host remains the approval and commit-admission boundary for writes. A write whose
 outcome is unknown is never replayed automatically; an admitted write is resent once only when n8n
 reports that the MCP session expired before dispatch. A tool write whose outcome is unknown (timeout,
 dropped connection, server error) returns an error result telling the agent to check the current
