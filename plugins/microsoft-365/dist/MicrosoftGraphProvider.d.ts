@@ -63,7 +63,7 @@ export declare const MICROSOFT_GRAPH_TOOLS: readonly [{
     readonly openWorld: true;
 }, {
     readonly name: "microsoft365.mail.draft.create";
-    readonly description: "Create one unsent Microsoft 365 mail draft with optional recipients, a plain-text body, and optional file attachments through a fixed endpoint.";
+    readonly description: "Create one unsent Microsoft 365 mail draft with optional recipients, plain-text body input stored as Outlook-styled HTML, and optional file attachments through a fixed endpoint.";
     readonly input: Schema.Struct<{
         readonly to: Schema.$Array<Schema.String>;
         readonly cc: Schema.optionalKey<Schema.$Array<Schema.String>>;
@@ -82,7 +82,7 @@ export declare const MICROSOFT_GRAPH_TOOLS: readonly [{
     readonly openWorld: true;
 }, {
     readonly name: "microsoft365.mail.draft.reply";
-    readonly description: "Create one unsent Microsoft 365 reply or reply-all draft inside an existing message's conversation, with a plain-text body above the quoted original.";
+    readonly description: "Create one unsent Microsoft 365 reply or reply-all draft inside an existing message's conversation, placing plain-text input as Outlook-styled HTML above the quoted original.";
     readonly input: Schema.Struct<{
         readonly messageId: Schema.String;
         readonly body: Schema.String;
@@ -397,7 +397,7 @@ export declare class MicrosoftGraphProvider implements IntegrationProvider {
         readonly openWorld: true;
     }, {
         readonly name: "microsoft365.mail.draft.create";
-        readonly description: "Create one unsent Microsoft 365 mail draft with optional recipients, a plain-text body, and optional file attachments through a fixed endpoint.";
+        readonly description: "Create one unsent Microsoft 365 mail draft with optional recipients, plain-text body input stored as Outlook-styled HTML, and optional file attachments through a fixed endpoint.";
         readonly input: Schema.Struct<{
             readonly to: Schema.$Array<Schema.String>;
             readonly cc: Schema.optionalKey<Schema.$Array<Schema.String>>;
@@ -416,7 +416,7 @@ export declare class MicrosoftGraphProvider implements IntegrationProvider {
         readonly openWorld: true;
     }, {
         readonly name: "microsoft365.mail.draft.reply";
-        readonly description: "Create one unsent Microsoft 365 reply or reply-all draft inside an existing message's conversation, with a plain-text body above the quoted original.";
+        readonly description: "Create one unsent Microsoft 365 reply or reply-all draft inside an existing message's conversation, placing plain-text input as Outlook-styled HTML above the quoted original.";
         readonly input: Schema.Struct<{
             readonly messageId: Schema.String;
             readonly body: Schema.String;

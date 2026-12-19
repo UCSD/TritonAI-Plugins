@@ -30,8 +30,10 @@ Draft creation and mail organization remain separate product capabilities even t
 Reply drafts use Graph `createReply` or `createReplyAll`, which create the unsent draft inside the
 original message's conversation with Outlook's quoted history. Microsoft documents that these
 actions' `comment` parameter isn't part of the draft body, so the provider sends no comment. Instead
-it updates the new draft's body, placing the escaped plain-text reply above the quoted history and
-keeping its line breaks, indentation, and repeated spaces. Both steps need only `Mail.ReadWrite`.
+it updates the new draft's body as HTML styled with Outlook's default Aptos 12pt font, placing the
+escaped plain-text reply above the quoted history (and escaping plain-text quoted history when
+converting a plain-text reply to HTML) while keeping line breaks, indentation, and repeated spaces.
+Both steps need only `Mail.ReadWrite`.
 Graph ignores `$select` on these actions and returns the quoted thread, so the create response may
 be up to 4 MiB and the update response up to 5 MiB. Only a Graph refusal proves no draft was created;
 any other failure reports that the draft exists or may exist rather than inviting a duplicate retry. The
@@ -79,8 +81,9 @@ bounded. Collection results expose a `hasMore` boolean, and Graph pagination lin
 returned. Chat history also returns `nextCursor` (or `null` when history is exhausted); passing it
 back as `cursor` for the same chat reads the next older page. The provider accepts a cursor only for
 the chat it came from and rebuilds the request on the fixed Graph host, keeping only Graph's skip
-token. Draft bodies and chat messages use plain text; draft file contents use base64 as
-required by Microsoft Graph.
+token. Draft inputs and chat messages accept plain text (mail drafts are escaped and stored as HTML with
+Outlook's default Aptos 12pt font so Outlook does not fall back to a serif font); draft file
+contents use base64 as required by Microsoft Graph.
 
 Mail search requests only identification fields, read state, the follow-up flag, previews, and
 attachment presence; calendar view requests only identification fields, the signed-in user's
