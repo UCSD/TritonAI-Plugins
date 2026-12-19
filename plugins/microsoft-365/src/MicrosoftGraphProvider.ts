@@ -79,9 +79,12 @@ const MAX_PREVIEW_CODE_POINTS = 255;
 const MAX_RESULT_BYTES = 384 * 1024;
 const MAX_DRAFT_ATTACHMENT_BASE64_CHARS = 3_999_996;
 const MAX_DRAFT_REQUEST_BYTES = 4 * 1024 * 1024;
+// Escaped plain-text new drafts (up to 50,000 chars, up to 24 bytes per tab) can exceed 1 MiB when
+// Graph echoes the created body back in its response.
+const DRAFT_CREATE_RESPONSE_BYTES = 2 * 1024 * 1024;
 // A reply draft's response repeats the quoted thread, and Graph ignores $select on createReply.
 const REPLY_DRAFT_RESPONSE_BYTES = 4 * 1024 * 1024;
-// The updated draft adds at most the escaped reply text to that thread.
+// The updated draft adds the escaped reply text to that thread, bounded to at most 4 MiB on PATCH.
 const REPLY_DRAFT_UPDATE_RESPONSE_BYTES = REPLY_DRAFT_RESPONSE_BYTES + 1024 * 1024;
 const MAX_CHAT_BODY_CHARS = 20_000;
 const MAX_CHAT_REQUEST_BYTES = 28 * 1024;
@@ -578,7 +581,7 @@ export const MICROSOFT_GRAPH_TOOLS = [
   {
     name: "microsoft365.mail.draft.create",
     description:
-      "Create one unsent Microsoft 365 mail draft with optional recipients, a plain-text body, and optional file attachments through a fixed endpoint.",
+      "Create one unsent Microsoft 365 mail draft with optional recipients, plain-text body input stored as Outlook-styled HTML, and optional file attachments through a fixed endpoint.",
     input: MailDraftCreateInput,
     readOnly: false,
     destructive: false,
@@ -588,7 +591,7 @@ export const MICROSOFT_GRAPH_TOOLS = [
   {
     name: "microsoft365.mail.draft.reply",
     description:
-      "Create one unsent Microsoft 365 reply or reply-all draft inside an existing message's conversation, with a plain-text body above the quoted original.",
+      "Create one unsent Microsoft 365 reply or reply-all draft inside an existing message's conversation, placing plain-text input as Outlook-styled HTML above the quoted original.",
     input: MailDraftReplyInput,
     readOnly: false,
     destructive: false,
@@ -1392,6 +1395,27 @@ function mailGetResult(value: Record<string, unknown>) {
   return boundedResult({ ...mailFields(value), body: projectedBody(value.body) });
 }
 
+// Outlook opens unstyled or plain-text drafts with a serif fallback even while its compose toolbar
+// shows Aptos 12, so plain-text draft content is wrapped with Outlook's default font stack and size.
+const OUTLOOK_DRAFT_TEXT_STYLE =
+  "font-family: Aptos, Aptos_EmbeddedFont, Aptos_MSFontService, Calibri, Helvetica, sans-serif; font-size: 12pt;";
+const STYLED_DRAFT_BREAK = `<div style="${OUTLOOK_DRAFT_TEXT_STYLE}"><br></div>`;
+
+function styledDraftDiv(text: string) {
+  return `<div style="${OUTLOOK_DRAFT_TEXT_STYLE}">${draftTextHtml(text)}</div>`;
+}
+
+function styledDraftDocument(content: string) {
+  return `<html><body style="${OUTLOOK_DRAFT_TEXT_STYLE}">${content}</body></html>`;
+}
+
+function newDraftBody(text: string) {
+  return {
+    contentType: "html" as const,
+    content: styledDraftDocument(styledDraftDiv(text)),
+  };
+}
+
 // Graph creates the reply draft with the quoted history; the reply text is then written above it.
 // Microsoft documents that createReply's comment parameter isn't part of the draft body.
 function replyDraftBody(value: Record<string, unknown>, text: string) {
@@ -1399,14 +1423,18 @@ function replyDraftBody(value: Record<string, unknown>, text: string) {
   const content = body.content;
   if (typeof content !== "string") return null;
   if (body.contentType === "text") {
-    return { contentType: "text", content: `${text}\r\n\r\n${content}` };
+    const quoted = content === "" ? "" : `${STYLED_DRAFT_BREAK}${styledDraftDiv(content)}`;
+    return {
+      contentType: "html" as const,
+      content: styledDraftDocument(`${styledDraftDiv(text)}${quoted}`),
+    };
   }
   if (body.contentType !== "html") return null;
-  const reply = `<div>${replyHtml(text)}</div><br>`;
-  const opening = /<body\b[^>]*>/iu.exec(content);
+  const reply = `${styledDraftDiv(text)}${STYLED_DRAFT_BREAK}`;
+  const opening = /<body(?=[\s>])(?:"[^"]*"|'[^']*'|[^>"'])*>/iu.exec(content);
   const index = opening === null ? 0 : opening.index + opening[0].length;
   return {
-    contentType: "html",
+    contentType: "html" as const,
     content: `${content.slice(0, index)}${reply}${content.slice(index)}`,
   };
 }
@@ -1898,9 +1926,9 @@ function fileUpload(values: {
   };
 }
 
-// Plain reply text is escaped for an HTML draft body, keeping its line breaks, indentation, and
+// Plain draft text is escaped for an HTML draft body, keeping its line breaks, indentation, and
 // repeated spaces.
-function replyHtml(text: string) {
+function draftTextHtml(text: string) {
   return text
     .split(/\r\n?|\n/u)
     .map((line) =>
@@ -3380,7 +3408,7 @@ export class MicrosoftGraphProvider implements IntegrationProvider {
       });
       const body = {
         subject: values.subject,
-        body: { contentType: "text", content: values.body },
+        body: newDraftBody(values.body),
         toRecipients: recipients(values.to),
         ccRecipients: recipients(values.cc ?? []),
         bccRecipients: recipients(values.bcc ?? []),
@@ -3408,6 +3436,7 @@ export class MicrosoftGraphProvider implements IntegrationProvider {
         method: "POST",
         body,
         signal: commitSignal,
+        maximumResponseBytes: DRAFT_CREATE_RESPONSE_BYTES,
       });
       this.#assertInvocationCurrent(generation);
       return mailDraftResult(result);
@@ -3453,6 +3482,9 @@ export class MicrosoftGraphProvider implements IntegrationProvider {
       const draftId = boundedString(created.id, 512);
       const body = replyDraftBody(created, values.body);
       if (body === null) throw draftExists("it returned no editable body for the reply text");
+      if (encoder.encode(JSON.stringify({ body })).byteLength > MAX_DRAFT_REQUEST_BYTES) {
+        throw draftExists("its updated body exceeded the 4 MB limit");
+      }
       let updated;
       try {
         updated = await this.#graph(`/me/messages/${encodeURIComponent(draftId)}`, access.value, {

@@ -102,14 +102,14 @@
     {
       "name": "microsoft365.mail.draft.create",
       "displayName": "Create mail draft",
-      "description": "Create one unsent Microsoft 365 mail draft with a plain-text body and optional file attachments.",
+      "description": "Create one unsent Microsoft 365 mail draft from plain-text input (stored as Outlook-styled HTML) with optional file attachments.",
       "capabilities": ["mail.draft.create"],
       "effect": "write"
     },
     {
       "name": "microsoft365.mail.draft.reply",
       "displayName": "Create reply draft",
-      "description": "Create one unsent reply or reply-all draft inside an existing message's conversation, with a plain-text body above the quoted original.",
+      "description": "Create one unsent reply or reply-all draft inside an existing message's conversation, placing plain-text input as Outlook-styled HTML above the quoted original.",
       "capabilities": ["mail.draft.create"],
       "effect": "write"
     },

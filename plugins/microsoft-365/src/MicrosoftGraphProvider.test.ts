@@ -2419,7 +2419,11 @@ describe("MicrosoftGraphProvider tools", () => {
     expect(graphCalls[0]?.init?.method).toBe("POST");
     expect(JSON.parse(String(graphCalls[0]?.init?.body))).toEqual({
       subject: "Review",
-      body: { contentType: "text", content: "Please review this draft." },
+      body: {
+        contentType: "html",
+        content:
+          '<html><body style="font-family: Aptos, Aptos_EmbeddedFont, Aptos_MSFontService, Calibri, Helvetica, sans-serif; font-size: 12pt;"><div style="font-family: Aptos, Aptos_EmbeddedFont, Aptos_MSFontService, Calibri, Helvetica, sans-serif; font-size: 12pt;">Please review this draft.</div></body></html>',
+      },
       toRecipients: [{ emailAddress: { address: "person@example.edu" } }],
       ccRecipients: [],
       bccRecipients: [],
@@ -2477,11 +2481,90 @@ describe("MicrosoftGraphProvider tools", () => {
     expect(graphCalls[0]?.init?.method).toBe("POST");
     expect(JSON.parse(String(graphCalls[0]?.init?.body))).toEqual({
       subject: "[TritonAI QA] Connection check",
-      body: { contentType: "text", content: "Unsent connection test." },
+      body: {
+        contentType: "html",
+        content:
+          '<html><body style="font-family: Aptos, Aptos_EmbeddedFont, Aptos_MSFontService, Calibri, Helvetica, sans-serif; font-size: 12pt;"><div style="font-family: Aptos, Aptos_EmbeddedFont, Aptos_MSFontService, Calibri, Helvetica, sans-serif; font-size: 12pt;">Unsent connection test.</div></body></html>',
+      },
       toRecipients: [],
       ccRecipients: [],
       bccRecipients: [],
     });
+  });
+
+  it("escapes plain-text new draft bodies as Outlook-styled HTML", async () => {
+    const { graph, graphCalls } = replyGraph(() =>
+      jsonResponse(
+        {
+          id: "escaped-draft",
+          subject: "Notes",
+          isDraft: true,
+          toRecipients: [{ emailAddress: { address: "person@example.edu" } }],
+          ccRecipients: [],
+          bccRecipients: [],
+        },
+        201,
+      ),
+    );
+    await authorize(graph, ["mail.draft.create"]);
+
+    await graph.invoke(
+      "microsoft365.mail.draft.create",
+      {
+        to: ["person@example.edu"],
+        subject: "Notes",
+        body: "See <script>x</script> & notes.\n  Indented  line",
+      },
+      invocation(),
+    );
+
+    const style =
+      "font-family: Aptos, Aptos_EmbeddedFont, Aptos_MSFontService, Calibri, Helvetica, sans-serif; font-size: 12pt;";
+    expect(JSON.parse(String(graphCalls[0]?.init?.body))).toEqual({
+      subject: "Notes",
+      body: {
+        contentType: "html",
+        content: `<html><body style="${style}"><div style="${style}">See &lt;script&gt;x&lt;/script&gt; &amp; notes.<br>&nbsp;&nbsp;Indented&nbsp;&nbsp;line</div></body></html>`,
+      },
+      toRecipients: [{ emailAddress: { address: "person@example.edu" } }],
+      ccRecipients: [],
+      bccRecipients: [],
+    });
+  });
+
+  it("reads Graph's response for a maximum-length new draft whose HTML escaping exceeds 1 MiB", async () => {
+    const { graph, graphCalls } = replyGraph(({ init }) => {
+      const sent = JSON.parse(String(init?.body)) as { readonly body: unknown };
+      return jsonResponse(
+        {
+          id: "tab-heavy-draft",
+          subject: "Tabs",
+          isDraft: true,
+          toRecipients: [{ emailAddress: { address: "person@example.edu" } }],
+          ccRecipients: [],
+          bccRecipients: [],
+          body: sent.body,
+        },
+        201,
+      );
+    });
+    await authorize(graph, ["mail.draft.create"]);
+
+    await expect(
+      graph.invoke(
+        "microsoft365.mail.draft.create",
+        {
+          to: ["person@example.edu"],
+          subject: "Tabs",
+          body: "\t".repeat(50_000),
+        },
+        invocation(),
+      ),
+    ).resolves.toMatchObject({ id: "tab-heavy-draft", isDraft: true });
+    expect(graphCalls).toHaveLength(1);
+    expect(Buffer.byteLength(String(graphCalls[0]?.init?.body), "utf8")).toBeGreaterThan(
+      1024 * 1024,
+    );
   });
 
   it("rejects invalid or oversized draft recipients before a Graph write", async () => {
@@ -2603,20 +2686,27 @@ describe("MicrosoftGraphProvider tools", () => {
       ["PATCH", "https://graph.microsoft.com/v1.0/me/messages/reply%2F1"],
     ]);
     expect(JSON.parse(String(graphCalls[0]?.init?.body))).toEqual({});
+    const draftStyle =
+      "font-family: Aptos, Aptos_EmbeddedFont, Aptos_MSFontService, Calibri, Helvetica, sans-serif; font-size: 12pt;";
     expect(JSON.parse(String(graphCalls[1]?.init?.body))).toEqual({
       body: {
         contentType: "html",
         content:
-          '<html><body dir="ltr"><div>Thanks &amp; see &lt;b&gt;notes&lt;/b&gt;.<br>Second &quot;line&quot;.<br><br>It&#39;s &lt;script&gt;x&lt;/script&gt;<br>&nbsp;&nbsp;- item&nbsp;&nbsp;&nbsp;&nbsp;value&nbsp;&nbsp;end</div><br>' +
+          `<html><body dir="ltr"><div style="${draftStyle}">Thanks &amp; see &lt;b&gt;notes&lt;/b&gt;.<br>Second &quot;line&quot;.<br><br>It&#39;s &lt;script&gt;x&lt;/script&gt;<br>&nbsp;&nbsp;- item&nbsp;&nbsp;&nbsp;&nbsp;value&nbsp;&nbsp;end</div><div style="${draftStyle}"><br></div>` +
           `${quoted}</body></html>`,
       },
     });
   });
 
-  it("writes reply text above a plain-text or body-less quote", async () => {
+  it("converts plain-text reply drafts to Outlook-styled HTML and styles body-less or quoted-attribute HTML", async () => {
     const created = [
-      { contentType: "text", content: "> Original" },
+      { contentType: "text", content: "> Original <script>x</script>\r\n> Line 2" },
+      { contentType: "text", content: "" },
       { contentType: "html", content: "<p>Original</p>" },
+      {
+        contentType: "html",
+        content: `<html><body title="A > B" data-x='C > D'><p>Original</p></body></html>`,
+      },
     ];
     const { graph, graphCalls } = replyGraph(({ init }) =>
       init?.method === "PATCH"
@@ -2625,18 +2715,40 @@ describe("MicrosoftGraphProvider tools", () => {
     );
     await authorize(graph, ["mail.draft.create"]);
 
-    for (let index = 0; index < 2; index += 1) {
+    for (let index = 0; index < 4; index += 1) {
       await graph.invoke(
         "microsoft365.mail.draft.reply",
         { messageId: "message-1", body: "Thanks\nDavid" },
         invocation(),
       );
     }
+    const draftStyle =
+      "font-family: Aptos, Aptos_EmbeddedFont, Aptos_MSFontService, Calibri, Helvetica, sans-serif; font-size: 12pt;";
     expect(JSON.parse(String(graphCalls[1]?.init?.body))).toEqual({
-      body: { contentType: "text", content: "Thanks\nDavid\r\n\r\n> Original" },
+      body: {
+        contentType: "html",
+        content:
+          `<html><body style="${draftStyle}"><div style="${draftStyle}">Thanks<br>David</div><div style="${draftStyle}"><br></div>` +
+          `<div style="${draftStyle}">&gt; Original &lt;script&gt;x&lt;/script&gt;<br>&gt; Line 2</div></body></html>`,
+      },
     });
     expect(JSON.parse(String(graphCalls[3]?.init?.body))).toEqual({
-      body: { contentType: "html", content: "<div>Thanks<br>David</div><br><p>Original</p>" },
+      body: {
+        contentType: "html",
+        content: `<html><body style="${draftStyle}"><div style="${draftStyle}">Thanks<br>David</div></body></html>`,
+      },
+    });
+    expect(JSON.parse(String(graphCalls[5]?.init?.body))).toEqual({
+      body: {
+        contentType: "html",
+        content: `<div style="${draftStyle}">Thanks<br>David</div><div style="${draftStyle}"><br></div><p>Original</p>`,
+      },
+    });
+    expect(JSON.parse(String(graphCalls[7]?.init?.body))).toEqual({
+      body: {
+        contentType: "html",
+        content: `<html><body title="A > B" data-x='C > D'><div style="${draftStyle}">Thanks<br>David</div><div style="${draftStyle}"><br></div><p>Original</p></body></html>`,
+      },
     });
   });
 
@@ -2676,6 +2788,13 @@ describe("MicrosoftGraphProvider tools", () => {
         calls: 1,
       },
       { created: jsonResponse(replyDraft(), 201), calls: 1 },
+      {
+        created: jsonResponse(
+          replyDraft({ body: { contentType: "text", content: "\t".repeat(200_000) } }),
+          201,
+        ),
+        calls: 1,
+      },
       {
         created: jsonResponse(
           replyDraft({ body: { contentType: "html", content: "<p>x</p>" } }),
