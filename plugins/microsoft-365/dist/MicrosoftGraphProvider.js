@@ -22,6 +22,8 @@ const LISTENER_BIND_ATTEMPTS = 5;
 const MAX_LAPSED_FLOWS = 8;
 const OUTLOOK_WEB_HOSTS = new Set(["outlook.office.com", "outlook.office365.com"]);
 const TEAMS_WEB_HOSTS = new Set(["teams.cloud.microsoft", "teams.microsoft.com"]);
+// Graph accepts this alias for the signed-in user's messages but omits it from /me/chats.
+const TEAMS_SELF_CHAT_ID = "48:notes";
 // OneDrive for Business web and pre-authenticated download URLs live on the tenant's own
 // SharePoint host, such as contoso-my.sharepoint.com, so only the fixed suffix is allowlisted.
 const SHAREPOINT_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sharepoint\.com$/u;
@@ -518,7 +520,7 @@ export const MICROSOFT_GRAPH_TOOLS = [
     },
     {
         name: "microsoft365.chat.messages",
-        description: "Read bounded message history from one exact Microsoft 365 chat, newest first; while hasMore is true, pass nextCursor back as cursor to read older messages. body is null without content, otherwise body.truncated reports provider truncation.",
+        description: `Read Teams chat history, newest first. For the user's self-chat (Chat with yourself), use chatId "${TEAMS_SELF_CHAT_ID}". While hasMore is true, pass nextCursor back as cursor to read older messages. body is null without content, otherwise body.truncated reports provider truncation.`,
         input: ChatMessagesInput,
         readOnly: true,
         destructive: false,
@@ -1248,7 +1250,7 @@ function chatsResult(value, limit) {
             webUrl: boundedOptionalHttpsUrl(item.webUrl, 2_048, TEAMS_WEB_HOSTS),
         };
     });
-    return boundedResult({ chats, hasMore: collection.hasMore });
+    return boundedResult({ chats, selfChatId: TEAMS_SELF_CHAT_ID, hasMore: collection.hasMore });
 }
 function projectChatMessage(value) {
     const from = value.from === null || value.from === undefined ? null : asRecord(value.from);
