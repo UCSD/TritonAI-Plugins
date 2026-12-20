@@ -7,7 +7,7 @@ import {
   type IntegrationConnectionSubmission,
   type IntegrationInvocationContext,
   type IntegrationLifecycleContext,
-  type IntegrationOperationContext,
+  type IntegrationStatusContext,
   type IntegrationProviderPollResult,
   type IntegrationProviderStatus,
   type IntegrationSecretStore,
@@ -99,7 +99,7 @@ export interface UpstreamToolSnapshot {
   readonly inputSchema: JsonSchema;
 }
 
-/** A reviewed local tool that proxies exactly one pinned upstream tool. */
+/** A reviewed local tool with a single dispatch target per verified session. */
 export interface RemoteMcpTool {
   readonly name: string;
   readonly upstreamName: string;
@@ -114,6 +114,8 @@ export interface RemoteMcpTool {
   readonly inputSchema: JsonSchema;
   /** The pinned upstream definition that drift detection compares against. */
   readonly upstream: UpstreamToolSnapshot;
+  /** Reviewed replacements, in preference order. Only one name is selected, before dispatch. */
+  readonly replacements?: ReadonlyArray<UpstreamToolSnapshot>;
 }
 
 export interface RemoteMcpEndpoint {
@@ -265,7 +267,7 @@ function normalizedHints(value: unknown): UpstreamToolAnnotations {
 }
 
 export interface ToolInventory {
-  readonly available: ReadonlySet<string>;
+  readonly available: ReadonlyMap<string, string>;
   /** Reviewed tools whose upstream contract or safety hints changed. */
   readonly paused: ReadonlyArray<string>;
   /** Reviewed tools for this endpoint's abilities that the endpoint does not list. */
@@ -293,20 +295,23 @@ export function validateToolInventory(
     live.set(name, tool);
   }
   const served = new Set(endpoint.capabilities);
-  const available = new Set<string>();
+  const available = new Map<string, string>();
   const paused: string[] = [];
   const unoffered: string[] = [];
   for (const reviewed of policy.tools) {
     if (!served.has(reviewed.capability)) continue;
-    const upstream = live.get(reviewed.upstreamName);
-    if (!upstream) {
+    const contract = [...(reviewed.replacements ?? []), reviewed.upstream].find((candidate) =>
+      live.has(candidate.name),
+    );
+    if (!contract) {
       unoffered.push(reviewed.name);
       continue;
     }
+    const upstream = live.get(contract.name)!;
     const hints = normalizedHints(upstream.annotations);
-    const pinned = reviewed.upstream.annotations;
+    const pinned = contract.annotations;
     if (
-      !compatibleUpstreamSchema(upstream.inputSchema, reviewed.upstream.inputSchema) ||
+      !compatibleUpstreamSchema(upstream.inputSchema, contract.inputSchema) ||
       hints.readOnlyHint !== pinned.readOnlyHint ||
       hints.destructiveHint !== pinned.destructiveHint ||
       hints.idempotentHint !== pinned.idempotentHint ||
@@ -315,7 +320,7 @@ export function validateToolInventory(
       paused.push(reviewed.name);
       continue;
     }
-    available.add(reviewed.upstreamName);
+    available.set(reviewed.name, contract.name);
   }
   if (available.size === 0) {
     throw new IntegrationProviderPublicError(
@@ -383,11 +388,16 @@ function validatePolicy(policy: RemoteMcpPolicy): URL {
   const names = new Set<string>();
   const upstreamNames = new Set<string>();
   for (const tool of policy.tools) {
-    if (names.has(tool.name) || upstreamNames.has(tool.upstreamName)) {
+    if (names.has(tool.name)) {
       throw new Error(`Remote MCP tool ${tool.name} is declared twice.`);
     }
     names.add(tool.name);
-    upstreamNames.add(tool.upstreamName);
+    for (const contract of [tool.upstream, ...(tool.replacements ?? [])]) {
+      if (upstreamNames.has(contract.name)) {
+        throw new Error(`Remote MCP upstream tool ${contract.name} is declared twice.`);
+      }
+      upstreamNames.add(contract.name);
+    }
     if (!capabilities.has(tool.capability)) {
       throw new Error(`Remote MCP tool ${tool.name} has an unserved capability.`);
     }
@@ -423,7 +433,7 @@ export class RemoteMcpProvider {
   #sessionVerified = false;
   /** The access token the verified session belongs to. */
   #sessionAccess: AccessToken | null = null;
-  #availableTools: ReadonlySet<string> = new Set();
+  #availableTools: ReadonlyMap<string, string> = new Map();
   #pausedTools: ReadonlyArray<string> = [];
   #unofferedTools: ReadonlyArray<string> = [];
   /** The last refresh hit a transient outage; the stored grant is fine and the next prepare retries. */
@@ -497,7 +507,7 @@ export class RemoteMcpProvider {
     this.#sessionId = null;
     this.#sessionVerified = false;
     this.#sessionAccess = null;
-    this.#availableTools = new Set();
+    this.#availableTools = new Map();
     this.#pausedTools = [];
     this.#unofferedTools = [];
   }
@@ -1482,7 +1492,7 @@ export class RemoteMcpProvider {
     }
   }
 
-  async status(context?: IntegrationOperationContext): Promise<IntegrationProviderStatus> {
+  async status(context?: IntegrationStatusContext): Promise<IntegrationProviderStatus> {
     if (this.#uncertainCredentialState) {
       return {
         state: "error",
@@ -1537,6 +1547,14 @@ export class RemoteMcpProvider {
         state: "connected",
         accountLabel: `${this.#name} (${endpoint.label})`,
         grantedCapabilities: [...endpoint.capabilities],
+        ...(context?.includeToolAvailability && (paused || unoffered)
+          ? {
+              unavailableTools: Object.fromEntries([
+                ...this.#pausedTools.map((name) => [name, "paused"] as const),
+                ...this.#unofferedTools.map((name) => [name, "not_offered"] as const),
+              ]),
+            }
+          : {}),
         message: `Connected with your own ${this.#name} permissions (${endpoint.label.toLowerCase()} access).${paused}${unoffered}${
           this.#renewalDeferred
             ? ` ${this.#name} was briefly unavailable while renewing access; the next request retries.`
@@ -2216,13 +2234,15 @@ export class RemoteMcpProvider {
           `This ${this.#name} tool needs an ability the current connection does not include. Turn it on for the ${this.#name} plugin in Settings, which signs in to ${this.#name} again.`,
         );
       }
-      if (!this.#availableTools.has(reviewed.upstreamName)) {
+      const target = this.#availableTools.get(reviewed.name);
+      if (!target) {
         throw new IntegrationProviderPublicError(
           this.#unofferedTools.includes(reviewed.name)
             ? `${this.#name} does not offer this tool on the current connection.`
             : `${this.#name} changed this tool, so it is paused until the TritonAI ${this.#name} plugin is updated.`,
         );
       }
+      return target;
     };
     assertAvailable();
     let admitted = false;
@@ -2264,12 +2284,12 @@ export class RemoteMcpProvider {
       }
       // Re-checked on every attempt: a recovered session re-verifies the catalog and may have
       // paused or dropped this tool.
-      assertAvailable();
+      const target = assertAvailable();
       const result = asRecord(
         await this.#mcpRpc(
           access,
           "tools/call",
-          { name: reviewed.upstreamName, arguments: input },
+          { name: target, arguments: input },
           commitSignal,
           MCP_TOOL_RESPONSE_BYTES,
           timeout,

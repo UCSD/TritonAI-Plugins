@@ -51,6 +51,7 @@ const shareRole = { type: "string", enum: ["view", "comment", "edit", "editandsh
 interface ToolSpec {
   readonly name: string;
   readonly upstream: string;
+  readonly renamedTo?: string;
   readonly displayName: string;
   readonly description: string;
   readonly capability: Capability;
@@ -85,6 +86,7 @@ function lucidTool(spec: ToolSpec): RemoteMcpTool {
   return {
     name: spec.name,
     upstreamName: spec.upstream,
+    ...(spec.renamedTo ? { replacements: [{ ...upstream, name: spec.renamedTo }] } : {}),
     displayName: spec.displayName,
     description: spec.description,
     capability: spec.capability,
@@ -344,6 +346,7 @@ const WRITE_TOOLS: ReadonlyArray<ToolSpec> = [
   {
     name: "lucid.update_document",
     upstream: "lucid_update_document",
+    renamedTo: "lucid_update_document_metadata",
     displayName: "Rename or move document",
     description:
       'Rename a Lucid document, move it to another folder (numeric folder ID, or "root"), or replace its custom tags (an empty list clears them). Provide at least one change.',

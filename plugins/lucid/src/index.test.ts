@@ -237,15 +237,25 @@ describe("Lucid reviewed catalog", () => {
       live.filter((tool) => UPSTREAM_READONLY_TOOL_NAMES.includes(tool.name)),
     );
     expect(readOnly.paused).toEqual([]);
-    expect([...readOnly.available].toSorted()).toEqual(
+    expect([...readOnly.available.values()].toSorted()).toEqual(
       UPSTREAM_READONLY_TOOL_NAMES.filter((name) =>
         LUCID_TOOLS.some((tool) => tool.upstreamName === name && tool.capability === "read"),
       ).toSorted(),
     );
-    expect(readOnly.available.has("lucid_submit_feedback")).toBe(false);
+    expect(readOnly.available.has("lucid.submit_feedback")).toBe(false);
     const everything = validateToolInventory(LUCID_POLICY, full!, live);
     expect(everything.paused).toEqual([]);
     expect(everything.available.size).toBe(30);
+  });
+
+  it("does not fall back to an older write when the preferred contract changes", () => {
+    const legacy = UPSTREAM_TOOLS.find((tool) => tool.name === "lucid_update_document")!;
+    const inventory = validateToolInventory(LUCID_POLICY, LUCID_POLICY.endpoints[1]!, [
+      ...UPSTREAM_TOOLS,
+      { ...legacy, name: "lucid_update_document_metadata", inputSchema: { type: "object" } },
+    ]);
+    expect(inventory.paused).toContain("lucid.update_document");
+    expect(inventory.available.has("lucid.update_document")).toBe(false);
   });
 
   it("matches the pinned upstream contract to itself under the drift comparison", () => {

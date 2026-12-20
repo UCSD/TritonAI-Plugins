@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { LUCID_POLICY } from "../lucid-tools.ts";
 import type {
   IntegrationInvocationContext,
   IntegrationLifecycleContext,
@@ -507,6 +508,70 @@ describe("RemoteMcpProvider", () => {
     expect(mock.requests.length).toBe(before);
   });
 
+  it("uses the existing document ID for script edits and the new metadata operation", async () => {
+    const tools = LUCID_POLICY.tools.map(({ upstream }) =>
+      upstream.name === "lucid_update_document"
+        ? { ...upstream, name: "lucid_update_document_metadata" }
+        : upstream,
+    );
+    const mock = remote({ tools: () => tools });
+    const provider = new RemoteMcpProvider(
+      { ...LUCID_POLICY, origin: ORIGIN },
+      memorySecrets().service,
+      mock.fetchImplementation,
+    );
+    const { result } = await authorize(provider, ["read", "write"]);
+    expect(result.state).toBe("connected");
+    const document_id = "936120f6-8431-4733-a4f0-d17f70c20b9e";
+    const events: string[] = [];
+    await provider.invoke("lucid.get_script_catalog", { document_id }, invocation(false));
+    await provider.invoke(
+      "lucid.load_script_documentation",
+      { document_id, name: "basecanvasediting" },
+      invocation(false),
+    );
+    await provider.invoke(
+      "lucid.run_script",
+      { document_id, source: "return 1" },
+      invocation(true, events),
+    );
+    await provider.invoke(
+      "lucid.update_document",
+      { document_id, title: "Revised" },
+      invocation(true, events),
+    );
+    const calls = mock.requests.filter(({ body }) => body?.method === "tools/call");
+    expect(calls.map(({ body }) => body?.params)).toEqual([
+      { name: "lucid_get_script_catalog", arguments: { document_id } },
+      {
+        name: "lucid_load_script_documentation",
+        arguments: { document_id, name: "basecanvasediting" },
+      },
+      { name: "lucid_run_script", arguments: { document_id, source: "return 1" } },
+      { name: "lucid_update_document_metadata", arguments: { document_id, title: "Revised" } },
+    ]);
+    expect(events).toEqual(["beginCommit", "beginCommit"]);
+  });
+
+  it("reports missing tools separately and refuses an absent write before admission", async () => {
+    const mock = remote({ tools: () => liveTools(READONLY) });
+    const provider = new RemoteMcpProvider(
+      POLICY,
+      memorySecrets().service,
+      mock.fetchImplementation,
+    );
+    await authorize(provider, ["read", "write"]);
+    await expect(
+      provider.status({ signal: new AbortController().signal, includeToolAvailability: true }),
+    ).resolves.toMatchObject({ unavailableTools: { "example.create": "not_offered" } });
+    const context = invocation(true);
+    await expect(provider.invoke("example.create", { documentId: "d" }, context)).rejects.toThrow(
+      /does not offer/u,
+    );
+    expect(context.beginCommit).not.toHaveBeenCalled();
+    expect(mock.requests.some(({ body }) => body?.method === "tools/call")).toBe(false);
+  });
+
   it("pauses one drifted tool, ignores unreviewed tools, and reports the pause", async () => {
     const mock = remote({
       tools: (endpoint) => [
@@ -528,6 +593,10 @@ describe("RemoteMcpProvider", () => {
     );
     await authorize(provider, ["read", "write"]);
     const status = await provider.status({ signal: new AbortController().signal });
+    expect(status).not.toHaveProperty("unavailableTools");
+    await expect(
+      provider.status({ signal: new AbortController().signal, includeToolAvailability: true }),
+    ).resolves.toMatchObject({ unavailableTools: { "example.create": "paused" } });
     expect(status.message).toContain("example.create");
     await expect(
       provider.invoke("example.create", { documentId: "d" }, invocation(true)),

@@ -1906,6 +1906,7 @@ function lucidTool(spec) {
   return {
     name: spec.name,
     upstreamName: spec.upstream,
+    ...spec.renamedTo ? { replacements: [{ ...upstream, name: spec.renamedTo }] } : {},
     displayName: spec.displayName,
     description: spec.description,
     capability: spec.capability,
@@ -2141,6 +2142,7 @@ var WRITE_TOOLS = [
   {
     name: "lucid.update_document",
     upstream: "lucid_update_document",
+    renamedTo: "lucid_update_document_metadata",
     displayName: "Rename or move document",
     description: 'Rename a Lucid document, move it to another folder (numeric folder ID, or "root"), or replace its custom tags (an empty list clears them). Provide at least one change.',
     capability: "write",
@@ -2549,23 +2551,26 @@ function validateToolInventory(policy, endpoint, tools) {
     live.set(name, tool);
   }
   const served = new Set(endpoint.capabilities);
-  const available = /* @__PURE__ */ new Set();
+  const available = /* @__PURE__ */ new Map();
   const paused = [];
   const unoffered = [];
   for (const reviewed of policy.tools) {
     if (!served.has(reviewed.capability)) continue;
-    const upstream = live.get(reviewed.upstreamName);
-    if (!upstream) {
+    const contract = [...reviewed.replacements ?? [], reviewed.upstream].find(
+      (candidate) => live.has(candidate.name)
+    );
+    if (!contract) {
       unoffered.push(reviewed.name);
       continue;
     }
+    const upstream = live.get(contract.name);
     const hints = normalizedHints(upstream.annotations);
-    const pinned = reviewed.upstream.annotations;
-    if (!compatibleUpstreamSchema(upstream.inputSchema, reviewed.upstream.inputSchema) || hints.readOnlyHint !== pinned.readOnlyHint || hints.destructiveHint !== pinned.destructiveHint || hints.idempotentHint !== pinned.idempotentHint || hints.openWorldHint !== pinned.openWorldHint) {
+    const pinned = contract.annotations;
+    if (!compatibleUpstreamSchema(upstream.inputSchema, contract.inputSchema) || hints.readOnlyHint !== pinned.readOnlyHint || hints.destructiveHint !== pinned.destructiveHint || hints.idempotentHint !== pinned.idempotentHint || hints.openWorldHint !== pinned.openWorldHint) {
       paused.push(reviewed.name);
       continue;
     }
-    available.add(reviewed.upstreamName);
+    available.set(reviewed.name, contract.name);
   }
   if (available.size === 0) {
     throw new IntegrationProviderPublicError(
@@ -2612,11 +2617,16 @@ function validatePolicy(policy) {
   const names = /* @__PURE__ */ new Set();
   const upstreamNames = /* @__PURE__ */ new Set();
   for (const tool of policy.tools) {
-    if (names.has(tool.name) || upstreamNames.has(tool.upstreamName)) {
+    if (names.has(tool.name)) {
       throw new Error(`Remote MCP tool ${tool.name} is declared twice.`);
     }
     names.add(tool.name);
-    upstreamNames.add(tool.upstreamName);
+    for (const contract of [tool.upstream, ...tool.replacements ?? []]) {
+      if (upstreamNames.has(contract.name)) {
+        throw new Error(`Remote MCP upstream tool ${contract.name} is declared twice.`);
+      }
+      upstreamNames.add(contract.name);
+    }
     if (!capabilities.has(tool.capability)) {
       throw new Error(`Remote MCP tool ${tool.name} has an unserved capability.`);
     }
@@ -2646,7 +2656,7 @@ var RemoteMcpProvider = class {
   #sessionVerified = false;
   /** The access token the verified session belongs to. */
   #sessionAccess = null;
-  #availableTools = /* @__PURE__ */ new Set();
+  #availableTools = /* @__PURE__ */ new Map();
   #pausedTools = [];
   #unofferedTools = [];
   /** The last refresh hit a transient outage; the stored grant is fine and the next prepare retries. */
@@ -2704,7 +2714,7 @@ var RemoteMcpProvider = class {
     this.#sessionId = null;
     this.#sessionVerified = false;
     this.#sessionAccess = null;
-    this.#availableTools = /* @__PURE__ */ new Set();
+    this.#availableTools = /* @__PURE__ */ new Map();
     this.#pausedTools = [];
     this.#unofferedTools = [];
   }
@@ -3499,6 +3509,12 @@ var RemoteMcpProvider = class {
         state: "connected",
         accountLabel: `${this.#name} (${endpoint.label})`,
         grantedCapabilities: [...endpoint.capabilities],
+        ...context?.includeToolAvailability && (paused || unoffered) ? {
+          unavailableTools: Object.fromEntries([
+            ...this.#pausedTools.map((name) => [name, "paused"]),
+            ...this.#unofferedTools.map((name) => [name, "not_offered"])
+          ])
+        } : {},
         message: `Connected with your own ${this.#name} permissions (${endpoint.label.toLowerCase()} access).${paused}${unoffered}${this.#renewalDeferred ? ` ${this.#name} was briefly unavailable while renewing access; the next request retries.` : ""}`
       };
     } catch {
@@ -4072,11 +4088,13 @@ var RemoteMcpProvider = class {
           `This ${this.#name} tool needs an ability the current connection does not include. Turn it on for the ${this.#name} plugin in Settings, which signs in to ${this.#name} again.`
         );
       }
-      if (!this.#availableTools.has(reviewed.upstreamName)) {
+      const target = this.#availableTools.get(reviewed.name);
+      if (!target) {
         throw new IntegrationProviderPublicError(
           this.#unofferedTools.includes(reviewed.name) ? `${this.#name} does not offer this tool on the current connection.` : `${this.#name} changed this tool, so it is paused until the TritonAI ${this.#name} plugin is updated.`
         );
       }
+      return target;
     };
     assertAvailable();
     let admitted = false;
@@ -4107,12 +4125,12 @@ var RemoteMcpProvider = class {
           `${this.#name} session is not ready, so this call was not run. Try again.`
         );
       }
-      assertAvailable();
+      const target = assertAvailable();
       const result = asRecord(
         await this.#mcpRpc(
           access,
           "tools/call",
-          { name: reviewed.upstreamName, arguments: input },
+          { name: target, arguments: input },
           commitSignal,
           MCP_TOOL_RESPONSE_BYTES,
           timeout

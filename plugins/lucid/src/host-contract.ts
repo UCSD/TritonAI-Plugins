@@ -4,7 +4,7 @@ import type {
   IntegrationConnectionSubmission,
   IntegrationInvocationContext,
   IntegrationLifecycleContext,
-  IntegrationOperationContext,
+  IntegrationStatusContext,
   IntegrationProvider,
   IntegrationProviderPollResult,
   IntegrationProviderStatus,
@@ -14,12 +14,12 @@ import type {
 } from "@tritonai/plugin-sdk";
 
 export type {
+  IntegrationStatusContext,
   IntegrationAuthorizationUrlConnectResult,
   IntegrationConnectedConnectResult,
   IntegrationConnectionSubmission,
   IntegrationInvocationContext,
   IntegrationLifecycleContext,
-  IntegrationOperationContext,
   IntegrationProvider,
   IntegrationProviderPollResult,
   IntegrationProviderStatus,
