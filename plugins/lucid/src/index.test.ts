@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import manifest from "../.tritonai-plugin/plugin.json" with { type: "json" };
+import { decemberCatalog, decemberChanges } from "../test/december-catalog.ts";
 import type { IntegrationSecretStore } from "./host-contract.ts";
 import { createIntegrationProvider } from "./index.ts";
 import {
@@ -10,7 +11,11 @@ import {
   LUCID_POLICY,
   LUCID_TOOLS,
 } from "./lucid-tools.ts";
-import { compatibleUpstreamSchema, compileSchema } from "./remote-mcp/json-schema.ts";
+import {
+  compatibleUpstreamSchema,
+  compileSchema,
+  schemaContract,
+} from "./remote-mcp/json-schema.ts";
 import { RemoteMcpProvider, validateToolInventory } from "./remote-mcp/RemoteMcpProvider.ts";
 import { UPSTREAM_READONLY_TOOL_NAMES, UPSTREAM_TOOLS } from "./upstream-tools.ts";
 
@@ -212,6 +217,26 @@ describe("Lucid reviewed catalog", () => {
       }),
     ).toContain("pattern");
     expect(validate("lucid.run_script", { document_id: "d" })).toBe("$.source is required");
+    expect(validate("lucid.run_script", { source: "return 1" })).toContain("document_id");
+    expect(validate("lucid.run_script", { document_id: "", source: "return 1" })).toContain(
+      "document_id",
+    );
+    expect(
+      validate("lucid.run_script", { document_id: "d", source: "return 1", relevant_skill: "x" }),
+    ).toContain("not allowed");
+    expect(validate("lucid.load_script_documentation", { name: "basecanvasediting" })).toContain(
+      "document_id",
+    );
+    expect(
+      validate("lucid.create_erd", { title: "t", entities: [{ id: "1" }], relationships: [] }),
+    ).toContain("name");
+    expect(
+      validate("lucid.create_erd", {
+        title: "t",
+        entities: [{ id: "1", name: "User", attributes: [{ name: "id", key: "PK" }] }],
+        relationships: [],
+      }),
+    ).toBeNull();
     expect(validate("lucid.read_resource", { resource_uri: "https://example.invalid" })).toContain(
       "pattern",
     );
@@ -237,15 +262,76 @@ describe("Lucid reviewed catalog", () => {
       live.filter((tool) => UPSTREAM_READONLY_TOOL_NAMES.includes(tool.name)),
     );
     expect(readOnly.paused).toEqual([]);
-    expect([...readOnly.available].toSorted()).toEqual(
+    expect([...readOnly.available.values()].map((tool) => tool.name).toSorted()).toEqual(
       UPSTREAM_READONLY_TOOL_NAMES.filter((name) =>
         LUCID_TOOLS.some((tool) => tool.upstreamName === name && tool.capability === "read"),
       ).toSorted(),
     );
-    expect(readOnly.available.has("lucid_submit_feedback")).toBe(false);
+    expect(readOnly.available.has("lucid.submit_feedback")).toBe(false);
     const everything = validateToolInventory(LUCID_POLICY, full!, live);
     expect(everything.paused).toEqual([]);
     expect(everything.available.size).toBe(30);
+  });
+
+  it("keeps reviewed replacements narrow and pauses any further script or safety drift", () => {
+    const current = decemberCatalog;
+    const full = LUCID_POLICY.endpoints[1]!;
+    const inventory = validateToolInventory(LUCID_POLICY, full, current);
+    expect(inventory.available.size).toBe(30);
+    expect(inventory.paused).toEqual([]);
+    expect(inventory.unoffered).toEqual([]);
+    const replacements = LUCID_TOOLS.flatMap(({ name, replacement }) =>
+      replacement ? [{ name, replacement }] : [],
+    );
+    expect(replacements.map(({ replacement }) => replacement.name).toSorted()).toEqual(
+      decemberChanges.map(({ name }) => name).toSorted(),
+    );
+    for (const { name, replacement } of replacements) {
+      const captured = decemberChanges.find((tool) => tool.name === replacement.name)!;
+      expect(inventory.available.get(name), name).toBe(replacement);
+      // Runtime compatibility tolerates optional additions. The reviewed snapshot must be exact.
+      expect(schemaContract(replacement.inputSchema), name).toEqual(
+        schemaContract(captured.inputSchema),
+      );
+    }
+    const changed = validateToolInventory(
+      LUCID_POLICY,
+      full,
+      current.map((tool) => {
+        if (tool.name === "lucid_run_script")
+          return {
+            ...tool,
+            inputSchema: { ...tool.inputSchema, required: ["source", "other_document"] },
+          };
+        if (tool.name === "lucid_get_script_catalog")
+          return {
+            ...tool,
+            annotations: { ...tool.annotations, readOnlyHint: false },
+          };
+        if (tool.name === "lucid_copy_document_style")
+          return {
+            ...tool,
+            annotations: { ...tool.annotations, destructiveHint: true },
+          };
+        return tool;
+      }),
+    );
+    expect(changed.paused).toEqual([
+      "lucid.copy_document_style",
+      "lucid.get_script_catalog",
+      "lucid.run_script",
+    ]);
+    expect(changed.available.size).toBe(27);
+  });
+
+  it("does not fall back to an older write when the preferred contract changes", () => {
+    const legacy = UPSTREAM_TOOLS.find((tool) => tool.name === "lucid_update_document")!;
+    const inventory = validateToolInventory(LUCID_POLICY, LUCID_POLICY.endpoints[1]!, [
+      ...UPSTREAM_TOOLS,
+      { ...legacy, name: "lucid_update_document_metadata", inputSchema: { type: "object" } },
+    ]);
+    expect(inventory.paused).toContain("lucid.update_document");
+    expect(inventory.available.has("lucid.update_document")).toBe(false);
   });
 
   it("matches the pinned upstream contract to itself under the drift comparison", () => {

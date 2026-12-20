@@ -7,7 +7,7 @@ import {
   type IntegrationConnectionSubmission,
   type IntegrationInvocationContext,
   type IntegrationLifecycleContext,
-  type IntegrationOperationContext,
+  type IntegrationStatusContext,
   type IntegrationProviderPollResult,
   type IntegrationProviderStatus,
   type IntegrationSecretStore,
@@ -99,7 +99,12 @@ export interface UpstreamToolSnapshot {
   readonly inputSchema: JsonSchema;
 }
 
-/** A reviewed local tool that proxies exactly one pinned upstream tool. */
+export interface RemoteMcpTarget extends UpstreamToolSnapshot {
+  /** Local, reviewed argument translation for this exact contract only. */
+  readonly mapArguments?: (input: JsonObject) => JsonObject;
+}
+
+/** A reviewed local tool with a single dispatch target per verified session. */
 export interface RemoteMcpTool {
   readonly name: string;
   readonly upstreamName: string;
@@ -114,6 +119,8 @@ export interface RemoteMcpTool {
   readonly inputSchema: JsonSchema;
   /** The pinned upstream definition that drift detection compares against. */
   readonly upstream: UpstreamToolSnapshot;
+  /** A newer contract, possibly under the same name. */
+  readonly replacement?: RemoteMcpTarget;
 }
 
 export interface RemoteMcpEndpoint {
@@ -265,7 +272,7 @@ function normalizedHints(value: unknown): UpstreamToolAnnotations {
 }
 
 export interface ToolInventory {
-  readonly available: ReadonlySet<string>;
+  readonly available: ReadonlyMap<string, RemoteMcpTarget>;
   /** Reviewed tools whose upstream contract or safety hints changed. */
   readonly paused: ReadonlyArray<string>;
   /** Reviewed tools for this endpoint's abilities that the endpoint does not list. */
@@ -293,29 +300,31 @@ export function validateToolInventory(
     live.set(name, tool);
   }
   const served = new Set(endpoint.capabilities);
-  const available = new Set<string>();
+  const available = new Map<string, RemoteMcpTarget>();
   const paused: string[] = [];
   const unoffered: string[] = [];
   for (const reviewed of policy.tools) {
     if (!served.has(reviewed.capability)) continue;
-    const upstream = live.get(reviewed.upstreamName);
-    if (!upstream) {
+    // Pick the name before checking its contract. If a renamed operation drifts, never
+    // silently fall back to dispatching a different write.
+    const { replacement, upstream } = reviewed;
+    const name = replacement && live.has(replacement.name) ? replacement.name : upstream.name;
+    const definition = live.get(name);
+    if (!definition) {
       unoffered.push(reviewed.name);
       continue;
     }
-    const hints = normalizedHints(upstream.annotations);
-    const pinned = reviewed.upstream.annotations;
-    if (
-      !compatibleUpstreamSchema(upstream.inputSchema, reviewed.upstream.inputSchema) ||
-      hints.readOnlyHint !== pinned.readOnlyHint ||
-      hints.destructiveHint !== pinned.destructiveHint ||
-      hints.idempotentHint !== pinned.idempotentHint ||
-      hints.openWorldHint !== pinned.openWorldHint
-    ) {
-      paused.push(reviewed.name);
-      continue;
-    }
-    available.add(reviewed.upstreamName);
+    const hints = normalizedHints(definition.annotations);
+    const matches = (target: RemoteMcpTarget) =>
+      target.name === name &&
+      hints.readOnlyHint === target.annotations.readOnlyHint &&
+      hints.destructiveHint === target.annotations.destructiveHint &&
+      hints.idempotentHint === target.annotations.idempotentHint &&
+      hints.openWorldHint === target.annotations.openWorldHint &&
+      compatibleUpstreamSchema(definition.inputSchema, target.inputSchema);
+    if (replacement && matches(replacement)) available.set(reviewed.name, replacement);
+    else if (matches(upstream)) available.set(reviewed.name, upstream);
+    else paused.push(reviewed.name);
   }
   if (available.size === 0) {
     throw new IntegrationProviderPublicError(
@@ -383,11 +392,17 @@ function validatePolicy(policy: RemoteMcpPolicy): URL {
   const names = new Set<string>();
   const upstreamNames = new Set<string>();
   for (const tool of policy.tools) {
-    if (names.has(tool.name) || upstreamNames.has(tool.upstreamName)) {
+    if (names.has(tool.name)) {
       throw new Error(`Remote MCP tool ${tool.name} is declared twice.`);
     }
     names.add(tool.name);
-    upstreamNames.add(tool.upstreamName);
+    for (const name of new Set([tool.upstream.name, tool.replacement?.name])) {
+      if (name === undefined) continue;
+      if (upstreamNames.has(name)) {
+        throw new Error(`Remote MCP upstream tool ${name} is declared twice.`);
+      }
+      upstreamNames.add(name);
+    }
     if (!capabilities.has(tool.capability)) {
       throw new Error(`Remote MCP tool ${tool.name} has an unserved capability.`);
     }
@@ -423,7 +438,7 @@ export class RemoteMcpProvider {
   #sessionVerified = false;
   /** The access token the verified session belongs to. */
   #sessionAccess: AccessToken | null = null;
-  #availableTools: ReadonlySet<string> = new Set();
+  #availableTools: ReadonlyMap<string, RemoteMcpTarget> = new Map();
   #pausedTools: ReadonlyArray<string> = [];
   #unofferedTools: ReadonlyArray<string> = [];
   /** The last refresh hit a transient outage; the stored grant is fine and the next prepare retries. */
@@ -492,12 +507,22 @@ export class RemoteMcpProvider {
     return run;
   }
 
+  #verifiedAccess(): AccessToken | null {
+    const access = this.#accessToken;
+    return access &&
+      this.#sessionVerified &&
+      this.#sessionAccess === access &&
+      access.expiresAt - ACCESS_TOKEN_CALL_MARGIN_MS > Date.now()
+      ? access
+      : null;
+  }
+
   #resetSession(): void {
     this.#protocol = null;
     this.#sessionId = null;
     this.#sessionVerified = false;
     this.#sessionAccess = null;
-    this.#availableTools = new Set();
+    this.#availableTools = new Map();
     this.#pausedTools = [];
     this.#unofferedTools = [];
   }
@@ -1091,10 +1116,7 @@ export class RemoteMcpProvider {
     if (response.status === 404 && (sentSession !== null || !current)) {
       // Only the session this request used is gone. A late 404 for a session another call has
       // already replaced must not clear the replacement.
-      if (current && this.#sessionId === sentSession) {
-        this.#sessionId = null;
-        this.#sessionVerified = false;
-      }
+      if (current && this.#sessionId === sentSession) this.#resetSession();
       throw new SessionInvalidError(`${this.#name} MCP session expired.`);
     }
     if (response.status === 429) {
@@ -1482,7 +1504,7 @@ export class RemoteMcpProvider {
     }
   }
 
-  async status(context?: IntegrationOperationContext): Promise<IntegrationProviderStatus> {
+  async status(context?: IntegrationStatusContext): Promise<IntegrationProviderStatus> {
     if (this.#uncertainCredentialState) {
       return {
         state: "error",
@@ -1525,19 +1547,32 @@ export class RemoteMcpProvider {
         };
       }
       const endpoint = this.#endpointForPath(credential.endpoint)!;
+      // A stored grant survives session expiry. The old inventory does not.
+      const verified = this.#verifiedAccess()?.endpoint.path === credential.endpoint;
       const paused =
-        this.#pausedTools.length > 0
+        verified && this.#pausedTools.length > 0
           ? ` Paused until the plugin is updated because ${this.#name} changed them: ${this.#pausedTools.join(", ")}.`
           : "";
       const unoffered =
-        this.#unofferedTools.length > 0
+        verified && this.#unofferedTools.length > 0
           ? ` Not offered by ${this.#name} on this connection: ${this.#unofferedTools.join(", ")}.`
           : "";
+      const inventory = verified
+        ? paused + unoffered
+        : " The tool list has not been verified for this session. The next request will check it.";
       return {
         state: "connected",
         accountLabel: `${this.#name} (${endpoint.label})`,
         grantedCapabilities: [...endpoint.capabilities],
-        message: `Connected with your own ${this.#name} permissions (${endpoint.label.toLowerCase()} access).${paused}${unoffered}${
+        ...(context?.includeToolAvailability && (paused || unoffered)
+          ? {
+              unavailableTools: Object.fromEntries([
+                ...this.#pausedTools.map((name) => [name, "paused"] as const),
+                ...this.#unofferedTools.map((name) => [name, "not_offered"] as const),
+              ]),
+            }
+          : {}),
+        message: `Connected with your own ${this.#name} permissions (${endpoint.label.toLowerCase()} access).${inventory}${
           this.#renewalDeferred
             ? ` ${this.#name} was briefly unavailable while renewing access; the next request retries.`
             : ""
@@ -2194,16 +2229,8 @@ export class RemoteMcpProvider {
       );
     }
     const generation = this.#generation;
-    const access = this.#accessToken;
-    if (
-      !access ||
-      access.expiresAt - ACCESS_TOKEN_CALL_MARGIN_MS <= Date.now() ||
-      !this.#sessionVerified ||
-      this.#sessionAccess !== access ||
-      this.#closed ||
-      this.#disconnecting ||
-      this.#uncertainCredentialState
-    ) {
+    const access = this.#verifiedAccess();
+    if (!access || this.#closed || this.#disconnecting || this.#uncertainCredentialState) {
       throw new IntegrationProviderPublicError(
         this.#renewalDeferred && !this.#uncertainCredentialState
           ? `${this.#name} was briefly unavailable while renewing access, so this call was not run. Try again in a moment.`
@@ -2216,15 +2243,17 @@ export class RemoteMcpProvider {
           `This ${this.#name} tool needs an ability the current connection does not include. Turn it on for the ${this.#name} plugin in Settings, which signs in to ${this.#name} again.`,
         );
       }
-      if (!this.#availableTools.has(reviewed.upstreamName)) {
+      const target = this.#availableTools.get(reviewed.name);
+      if (!target) {
         throw new IntegrationProviderPublicError(
           this.#unofferedTools.includes(reviewed.name)
             ? `${this.#name} does not offer this tool on the current connection.`
             : `${this.#name} changed this tool, so it is paused until the TritonAI ${this.#name} plugin is updated.`,
         );
       }
+      return target;
     };
-    assertAvailable();
+    const initialTargetName = assertAvailable().name;
     let admitted = false;
     let signal: AbortSignal | undefined = context?.signal;
     if (write) {
@@ -2264,12 +2293,21 @@ export class RemoteMcpProvider {
       }
       // Re-checked on every attempt: a recovered session re-verifies the catalog and may have
       // paused or dropped this tool.
-      assertAvailable();
+      const target = assertAvailable();
+      // Recovery can select a different reviewed alias. One admission covers only one write target.
+      if (write && target.name !== initialTargetName) {
+        return rejectedToolResult(
+          `${this.#name} changed the operation during session recovery, so this write was not run. Start a new request to use the updated operation.`,
+        );
+      }
       const result = asRecord(
         await this.#mcpRpc(
           access,
           "tools/call",
-          { name: reviewed.upstreamName, arguments: input },
+          {
+            name: target.name,
+            arguments: target.mapArguments ? target.mapArguments(input) : input,
+          },
           commitSignal,
           MCP_TOOL_RESPONSE_BYTES,
           timeout,

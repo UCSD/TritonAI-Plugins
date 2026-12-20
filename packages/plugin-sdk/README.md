@@ -19,3 +19,11 @@ level and refuses newer requirements.
   credentials separate and, when an operation arrives for a different environment than the last
   one, cancel sign-ins still pending in the others without touching stored credentials. Declaring
   environments requires level 3.
+
+## Availability of individual tools
+
+When `status` receives `includeToolAvailability: true`, a provider may report `unavailableTools`
+as a map from its declared local tool names to `"paused"` (the reviewed contract changed) or
+`"not_offered"` (absent on this connection). Omit the field on older hosts. The map only
+restricts access. Return the current restrictions on every status call and continue checking
+them at dispatch, including after a session refresh.

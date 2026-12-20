@@ -116,12 +116,17 @@ export interface IntegrationInvocationContext extends IntegrationOperationContex
    */
   beginCommit(): Promise<AbortSignal>;
 }
-export interface IntegrationProviderStatus extends JsonObject {
+export interface IntegrationStatusContext extends IntegrationOperationContext {
+  /** Older hosts reject extra status keys. Only send unavailableTools when requested. */
+  readonly includeToolAvailability?: boolean;
+}
+export type IntegrationProviderStatus = JsonObject & {
+  readonly unavailableTools?: Readonly<Record<string, "paused" | "not_offered">>;
   readonly state: "not_connected" | "connecting" | "connected" | "error";
   readonly accountLabel: string | null;
   readonly grantedCapabilities: readonly string[];
   readonly message: string | null;
-}
+};
 export interface IntegrationConnectionSubmission extends JsonObject {
   readonly kind: "api_key";
   readonly flowId: string;
@@ -173,7 +178,7 @@ export interface IntegrationProviderPollResult extends JsonObject {
 }
 export interface IntegrationProvider {
   readonly id: string;
-  status(context: IntegrationOperationContext): Promise<IntegrationProviderStatus>;
+  status(context: IntegrationStatusContext): Promise<IntegrationProviderStatus>;
   prepare?(context: IntegrationLifecycleContext): Promise<void>;
   connect?(
     capabilities: readonly string[],

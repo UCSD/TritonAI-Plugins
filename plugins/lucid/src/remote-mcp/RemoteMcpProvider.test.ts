@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { decemberCatalog } from "../../test/december-catalog.ts";
+import { LUCID_POLICY } from "../lucid-tools.ts";
 import type {
   IntegrationInvocationContext,
   IntegrationLifecycleContext,
@@ -507,6 +509,143 @@ describe("RemoteMcpProvider", () => {
     expect(mock.requests.length).toBe(before);
   });
 
+  it.each(["October", "December"])("edits one document with the %s Lucid API", async (catalog) => {
+    const current = catalog === "December";
+    const tools = current ? decemberCatalog : LUCID_POLICY.tools.map(({ upstream }) => upstream);
+    const mock = remote({ tools: () => tools });
+    const provider = new RemoteMcpProvider(
+      { ...LUCID_POLICY, origin: ORIGIN },
+      memorySecrets().service,
+      mock.fetchImplementation,
+    );
+    const { result } = await authorize(provider, ["read", "write"]);
+    expect(result.state).toBe("connected");
+    const document_id = "936120f6-8431-4733-a4f0-d17f70c20b9e";
+    const events: string[] = [];
+    await provider.invoke("lucid.get_script_catalog", { document_id }, invocation(false));
+    await provider.invoke(
+      "lucid.load_script_documentation",
+      { document_id, name: "basecanvasediting" },
+      invocation(false),
+    );
+    await provider.invoke(
+      "lucid.run_script",
+      { document_id, source: "return 1" },
+      invocation(true, events),
+    );
+    await provider.invoke(
+      "lucid.update_document",
+      { document_id, title: "Revised" },
+      invocation(true, events),
+    );
+    const calls = mock.requests.filter(({ body }) => body?.method === "tools/call");
+    expect(calls.map(({ body }) => body?.params)).toEqual([
+      { name: "lucid_get_script_catalog", arguments: current ? {} : { document_id } },
+      {
+        name: "lucid_load_script_documentation",
+        arguments: { document_id, name: "basecanvasediting" },
+      },
+      { name: "lucid_run_script", arguments: { document_id, source: "return 1" } },
+      {
+        name: current ? "lucid_update_document_metadata" : "lucid_update_document",
+        arguments: { document_id, title: "Revised" },
+      },
+    ]);
+    expect(events).toEqual(["beginCommit", "beginCommit"]);
+  });
+
+  it.each([
+    ["October", "December"],
+    ["December", "October"],
+    ["December", "December"],
+  ])("checks the write target on session recovery from %s to %s", async (before, after) => {
+    const calls: string[] = [];
+    const mock = remote({
+      rotateSessions: true,
+      tools: () =>
+        (calls.length ? after : before) === "December"
+          ? decemberCatalog
+          : LUCID_POLICY.tools.map(({ upstream }) => upstream),
+    });
+    const fetchImplementation = (async (input: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (body.method === "tools/call") {
+        calls.push(body.params.name);
+        if (calls.length === 1) return json({ error: "session not found" }, 404);
+      }
+      return mock.fetchImplementation(input, init);
+    }) as typeof fetch;
+    const provider = new RemoteMcpProvider(
+      { ...LUCID_POLICY, origin: ORIGIN },
+      memorySecrets().service,
+      fetchImplementation,
+    );
+    await authorize(provider, ["read", "write"]);
+    const input = { document_id: "936120f6-8431-4733-a4f0-d17f70c20b9e", title: "Revised" };
+    const context = invocation(true);
+    const result = await provider.invoke("lucid.update_document", input, context);
+    expect(context.beginCommit).toHaveBeenCalledOnce();
+    const name = (catalog: string) =>
+      catalog === "December" ? "lucid_update_document_metadata" : "lucid_update_document";
+    if (before !== after) {
+      expect(calls).toEqual([name(before)]);
+      expect(result).toMatchObject({ isError: true, content: [{ text: /changed.*not run/u }] });
+      // A new, separately approved call can use the new target.
+      const next = invocation(true);
+      await expect(provider.invoke("lucid.update_document", input, next)).resolves.toMatchObject({
+        content: [{ text: "ok" }],
+      });
+      expect(next.beginCommit).toHaveBeenCalledOnce();
+    } else {
+      expect(result).toMatchObject({ content: [{ text: "ok" }] });
+    }
+    expect(calls).toEqual([name(before), name(after)]);
+    await provider.close();
+  });
+
+  it("translates only the root manager for the new org chart contract", async () => {
+    const mock = remote({
+      tools: () => decemberCatalog,
+    });
+    const provider = new RemoteMcpProvider(
+      { ...LUCID_POLICY, origin: ORIGIN },
+      memorySecrets().service,
+      mock.fetchImplementation,
+    );
+    await authorize(provider, ["read", "write"]);
+    const child = { id: "2", name: "Lee", managerId: "1" };
+    const root = { id: "1", name: "Sam", managerId: null };
+    await provider.invoke(
+      "lucid.create_org_chart",
+      { title: "Test", nodes: [root, child] },
+      invocation(true),
+    );
+    expect(mock.requests.find(({ body }) => body?.method === "tools/call")?.body?.params).toEqual({
+      name: "lucid_create_org_chart",
+      arguments: { title: "Test", nodes: [{ ...root, managerId: "" }, child] },
+    });
+    expect(root.managerId).toBeNull();
+  });
+
+  it("reports missing tools separately and refuses an absent write before admission", async () => {
+    const mock = remote({ tools: () => liveTools(READONLY) });
+    const provider = new RemoteMcpProvider(
+      POLICY,
+      memorySecrets().service,
+      mock.fetchImplementation,
+    );
+    await authorize(provider, ["read", "write"]);
+    await expect(
+      provider.status({ signal: new AbortController().signal, includeToolAvailability: true }),
+    ).resolves.toMatchObject({ unavailableTools: { "example.create": "not_offered" } });
+    const context = invocation(true);
+    await expect(provider.invoke("example.create", { documentId: "d" }, context)).rejects.toThrow(
+      /does not offer/u,
+    );
+    expect(context.beginCommit).not.toHaveBeenCalled();
+    expect(mock.requests.some(({ body }) => body?.method === "tools/call")).toBe(false);
+  });
+
   it("pauses one drifted tool, ignores unreviewed tools, and reports the pause", async () => {
     const mock = remote({
       tools: (endpoint) => [
@@ -528,6 +667,10 @@ describe("RemoteMcpProvider", () => {
     );
     await authorize(provider, ["read", "write"]);
     const status = await provider.status({ signal: new AbortController().signal });
+    expect(status).not.toHaveProperty("unavailableTools");
+    await expect(
+      provider.status({ signal: new AbortController().signal, includeToolAvailability: true }),
+    ).resolves.toMatchObject({ unavailableTools: { "example.create": "paused" } });
     expect(status.message).toContain("example.create");
     await expect(
       provider.invoke("example.create", { documentId: "d" }, invocation(true)),
@@ -1274,6 +1417,68 @@ describe("RemoteMcpProvider", () => {
       "refresh-1",
     );
     expect(secrets.values.has(OAUTH_SECRET_SUFFIX)).toBe(false);
+  });
+
+  it("withdraws stale restrictions while recovering a session and after a failed tool list", async () => {
+    const listing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let recovering = false;
+    let failList = true;
+    const mock = remote({
+      rotateSessions: true,
+      tools: (endpoint) =>
+        recovering
+          ? liveTools(endpoint).filter((entry) => entry.name !== "example_create")
+          : liveTools(endpoint).map((entry) =>
+              entry.name === "example_create" ? { ...entry, inputSchema: {} } : entry,
+            ),
+    });
+    const fetchImplementation = (async (input: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (body.method === "tools/call" && !recovering) {
+        recovering = true;
+        return json({ error: "session not found" }, 404);
+      }
+      if (body.method === "tools/list" && recovering && failList) {
+        listing.resolve();
+        await release.promise;
+        return json({ error: "unavailable" }, 503);
+      }
+      return mock.fetchImplementation(input, init);
+    }) as typeof fetch;
+    const provider = new RemoteMcpProvider(POLICY, memorySecrets().service, fetchImplementation);
+    const status = () =>
+      provider.status({ signal: new AbortController().signal, includeToolAvailability: true });
+    await authorize(provider, ["read", "write"]);
+    expect((await status()).unavailableTools).toEqual({ "example.create": "paused" });
+    const read = provider.invoke("example.fetch", { documentId: "d" }, invocation(false));
+    await listing.promise;
+    const pending = await status();
+    release.resolve();
+    await expect(read).rejects.toThrow();
+    for (const snapshot of [pending, await status()]) {
+      expect(snapshot.state).toBe("connected");
+      expect(snapshot.unavailableTools).toBeUndefined();
+      expect(snapshot.message).not.toContain("example.create");
+      expect(snapshot.message).toContain("tool list has not been verified");
+    }
+    await expect(
+      provider.invoke("example.create", { documentId: "d" }, invocation(true)),
+    ).rejects.toThrow(/not prepared/u);
+    failList = false;
+    await provider.prepare(lifecycle());
+    const recovered = await status();
+    expect(recovered.unavailableTools).toEqual({ "example.create": "not_offered" });
+    expect(recovered.message).not.toMatch(/Paused|not been verified/u);
+    const expired = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
+    try {
+      const stale = await status();
+      expect(stale.unavailableTools).toBeUndefined();
+      expect(stale.message).not.toContain("example.create");
+    } finally {
+      expired.mockRestore();
+      await provider.close();
+    }
   });
 
   it("does not let a late 404 for an expired session clear the session that replaced it", async () => {
