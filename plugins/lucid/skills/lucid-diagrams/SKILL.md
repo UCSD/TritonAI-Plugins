@@ -57,10 +57,10 @@ creator or by search. Never create a replacement document unless the user reques
 - For shape, text, and layout edits, use the script workflow below with the same `document_id`
   throughout. If a required tool is paused or missing, explain which step is unavailable and
   offer the existing edit URL. Do not retry a paused tool or create a duplicate.
-
 - Read the page with `lucid.fetch_document` first to get exact item IDs, and re-read after edits
   to confirm the result.
-- Call `lucid.get_script_catalog` for the document, then `lucid.load_script_documentation` (use
+- Call `lucid.get_script_catalog` with the document ID to discover available APIs. Pass that
+  ID again to `lucid.load_script_documentation` (use
   `"basecanvasediting"` for ordinary shape and line changes) and follow its method reference
   exactly. Do not guess API names.
 - Keep each `lucid.run_script` call to one logical change. Scripts run as an async function, may

@@ -58,8 +58,20 @@ Lucid's revocation endpoint is not plain RFC 7009 (observed 2026-10-07):
 ## Upstream catalog
 
 `src/upstream-tools.ts` pins each Lucid tool's input schema and safety hints, captured live from
-Lucid on 2026-10-07 (server build `20261006-224022`, MCP protocol `2025-06-18`). Every connection
-initializes the MCP session and compares Lucid's live tool list with that pin:
+Lucid on 2026-10-07. `src/reviewed-updates.ts` records the nine contract changes verified on the
+full server on 2026-12-19 (build `20261218-183926`, MCP protocol `2025-06-18`). The read-only list
+still comes from the October capture. Each session checks the live list against these reviewed
+contracts before dispatch.
+
+- The current script catalog takes no arguments. The public tool still takes the document ID
+  for compatibility. Documentation and script execution always receive that same ID, even
+  though Lucid now makes it optional. Document metadata edits use
+  `lucid_update_document_metadata` when listed. The plugin never retries a failed write under
+  a different name.
+- The new diagram and sequence tools default to Lucidchart. The plugin still requires an explicit
+  product. ERD inputs are checked down to columns and relationships. The plugin sends an empty
+  manager ID for the root of a current org chart. Style reading accepts Lucid's explicit
+  non-destructive annotation.
 
 - Tools Lucid adds later stay unavailable until a plugin update reviews them.
 - A reviewed tool whose input contract changes (a new required field, a removed or retyped field,
@@ -68,8 +80,8 @@ initializes the MCP session and compares Lucid's live tool list with that pin:
 - The local manifest, names, descriptions, and effect classification are authoritative. Lucid's
   own tool descriptions are never passed to the model.
 
-Not exposed: `_lucid_create_embed` and `_lucid_create_embed_session_token` (internal MCP Apps
-widget helpers).
+The plugin exposes 30 tools. The new licensing, template, blank-document, SVG, sharing deletion,
+and editor-launch operations remain outside the reviewed set, along with the internal embed helpers.
 
 To capture or review a Lucid change, sign in when the browser opens (once per endpoint) and let the
 tests point at the differences:

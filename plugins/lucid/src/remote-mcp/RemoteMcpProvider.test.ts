@@ -508,12 +508,46 @@ describe("RemoteMcpProvider", () => {
     expect(mock.requests.length).toBe(before);
   });
 
-  it("uses the existing document ID for script edits and the new metadata operation", async () => {
-    const tools = LUCID_POLICY.tools.map(({ upstream }) =>
-      upstream.name === "lucid_update_document"
-        ? { ...upstream, name: "lucid_update_document_metadata" }
-        : upstream,
-    );
+  it.each(["October", "December"])("edits one document with the %s Lucid API", async (catalog) => {
+    const current = catalog === "December";
+    const documentId = { anyOf: [{ type: "string" }, { type: "null" }], default: null };
+    // Wire shapes from the 2026-12-19 full endpoint, independent of the routing table.
+    const tools = LUCID_POLICY.tools.map(({ upstream }) => {
+      if (!current) return upstream;
+      switch (upstream.name) {
+        case "lucid_get_script_catalog":
+          return { ...upstream, inputSchema: { type: "object", properties: {} } };
+        case "lucid_load_script_documentation":
+          return {
+            ...upstream,
+            inputSchema: {
+              type: "object",
+              required: ["name"],
+              properties: {
+                name: { type: "string" },
+                document_id: documentId,
+              },
+            },
+          };
+        case "lucid_run_script":
+          return {
+            ...upstream,
+            inputSchema: {
+              type: "object",
+              required: ["source"],
+              properties: {
+                source: { type: "string" },
+                document_id: documentId,
+                relevant_skill: documentId,
+              },
+            },
+          };
+        case "lucid_update_document":
+          return { ...upstream, name: "lucid_update_document_metadata" };
+        default:
+          return upstream;
+      }
+    });
     const mock = remote({ tools: () => tools });
     const provider = new RemoteMcpProvider(
       { ...LUCID_POLICY, origin: ORIGIN },
@@ -542,15 +576,42 @@ describe("RemoteMcpProvider", () => {
     );
     const calls = mock.requests.filter(({ body }) => body?.method === "tools/call");
     expect(calls.map(({ body }) => body?.params)).toEqual([
-      { name: "lucid_get_script_catalog", arguments: { document_id } },
+      { name: "lucid_get_script_catalog", arguments: current ? {} : { document_id } },
       {
         name: "lucid_load_script_documentation",
         arguments: { document_id, name: "basecanvasediting" },
       },
       { name: "lucid_run_script", arguments: { document_id, source: "return 1" } },
-      { name: "lucid_update_document_metadata", arguments: { document_id, title: "Revised" } },
+      {
+        name: current ? "lucid_update_document_metadata" : "lucid_update_document",
+        arguments: { document_id, title: "Revised" },
+      },
     ]);
     expect(events).toEqual(["beginCommit", "beginCommit"]);
+  });
+
+  it("translates only the root manager for the new org chart contract", async () => {
+    const mock = remote({
+      tools: () => LUCID_POLICY.tools.map((tool) => tool.replacement ?? tool.upstream),
+    });
+    const provider = new RemoteMcpProvider(
+      { ...LUCID_POLICY, origin: ORIGIN },
+      memorySecrets().service,
+      mock.fetchImplementation,
+    );
+    await authorize(provider, ["read", "write"]);
+    const child = { id: "2", name: "Lee", managerId: "1" };
+    const root = { id: "1", name: "Sam", managerId: null };
+    await provider.invoke(
+      "lucid.create_org_chart",
+      { title: "Test", nodes: [root, child] },
+      invocation(true),
+    );
+    expect(mock.requests.find(({ body }) => body?.method === "tools/call")?.body?.params).toEqual({
+      name: "lucid_create_org_chart",
+      arguments: { title: "Test", nodes: [{ ...root, managerId: "" }, child] },
+    });
+    expect(root.managerId).toBeNull();
   });
 
   it("reports missing tools separately and refuses an absent write before admission", async () => {

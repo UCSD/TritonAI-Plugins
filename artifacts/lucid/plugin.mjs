@@ -419,6 +419,102 @@ function manifestInputSchema(upstream) {
   };
 }
 
+// src/reviewed-updates.ts
+var string = { type: "string" };
+var optional = (schema) => ({ anyOf: [schema, { type: "null" }], default: null });
+var product = { ...string, default: "lucidchart" };
+var cardinality = optional({
+  ...string,
+  enum: ["one", "many", "zeroOrOne", "zeroOrMore", "oneOrMore", "exactlyOne"]
+});
+var attribute = {
+  type: "object",
+  additionalProperties: false,
+  properties: { name: string, type: optional(string), key: optional(string) },
+  required: ["name"]
+};
+var erdEntity = {
+  type: "object",
+  additionalProperties: false,
+  properties: { id: string, name: string, attributes: { type: "array", items: attribute } },
+  required: ["id", "name"]
+};
+var erdRelationship = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    from: string,
+    to: string,
+    fromAttribute: optional(string),
+    toAttribute: optional(string),
+    fromCardinality: cardinality,
+    toCardinality: cardinality,
+    label: optional(string)
+  },
+  required: ["from", "to"]
+};
+var orgNode = {
+  type: "object",
+  properties: { id: string, name: string, managerId: string, role: string, imageUrl: string }
+};
+function currentOrgChart(input) {
+  const nodes = input.nodes;
+  return { ...input, nodes: nodes.map((node) => ({ ...node, managerId: node.managerId ?? "" })) };
+}
+function reviewedReplacement(upstream) {
+  const withInputs = (properties, required) => ({
+    ...upstream,
+    inputSchema: { type: "object", properties, required }
+  });
+  switch (upstream.name) {
+    case "lucid_copy_document_style":
+      return { ...upstream, annotations: { ...upstream.annotations, destructiveHint: false } };
+    case "lucid_create_diagram_from_specification":
+      return withInputs(
+        {
+          title: string,
+          standard_import_json: string,
+          product,
+          use_assisted_layout: { type: "boolean", default: true }
+        },
+        ["title", "standard_import_json"]
+      );
+    case "lucid_create_sequence_diagram":
+      return withInputs({ title: string, markup: string, product }, ["title", "markup"]);
+    case "lucid_create_erd":
+      return withInputs(
+        {
+          title: string,
+          product,
+          entities: { type: "array", items: erdEntity },
+          relationships: { type: "array", items: erdRelationship }
+        },
+        ["title", "entities", "relationships"]
+      );
+    case "lucid_create_org_chart":
+      return {
+        ...withInputs({ title: string, nodes: { type: "array", items: orgNode } }, [
+          "title",
+          "nodes"
+        ]),
+        mapArguments: currentOrgChart
+      };
+    case "lucid_get_script_catalog":
+      return { ...withInputs({}, []), mapArguments: () => ({}) };
+    case "lucid_load_script_documentation":
+      return withInputs({ name: string, document_id: optional(string) }, ["name"]);
+    case "lucid_run_script":
+      return withInputs(
+        { source: string, document_id: optional(string), relevant_skill: optional(string) },
+        ["source"]
+      );
+    case "lucid_update_document":
+      return { ...upstream, name: "lucid_update_document_metadata" };
+    default:
+      return void 0;
+  }
+}
+
 // src/upstream-tools.ts
 var UPSTREAM_TOOLS = [
   {
@@ -1880,8 +1976,8 @@ var bounded = (maxLength, minLength = 1) => ({
   minLength,
   maxLength
 });
-var product = { type: "string", enum: ["lucidchart", "lucidspark"] };
-var optionalProduct = { ...product, default: "lucidchart" };
+var product2 = { type: "string", enum: ["lucidchart", "lucidspark"] };
+var optionalProduct = { ...product2, default: "lucidchart" };
 var title = bounded(3e3);
 var shareRole = { type: "string", enum: ["view", "comment", "edit", "editandshare"] };
 function lucidTool(spec) {
@@ -1906,7 +2002,7 @@ function lucidTool(spec) {
   return {
     name: spec.name,
     upstreamName: spec.upstream,
-    ...spec.renamedTo ? { replacements: [{ ...upstream, name: spec.renamedTo }] } : {},
+    replacement: reviewedReplacement(upstream),
     displayName: spec.displayName,
     description: spec.description,
     capability: spec.capability,
@@ -2045,9 +2141,10 @@ var SCRIPT_READ_TOOLS = [
   {
     name: "lucid.get_script_catalog",
     upstream: "lucid_get_script_catalog",
-    displayName: "List document script APIs",
-    description: "List the Lucid script APIs available for one document and whether each is preloaded or unavailable. Call before lucid.load_script_documentation when editing an existing document.",
-    capability: "read"
+    displayName: "List script APIs",
+    description: "List the Lucid script APIs available to this user and whether each is preloaded or unavailable. Supply the existing document ID for compatibility, then call lucid.load_script_documentation with that ID before editing.",
+    capability: "read",
+    refine: { document_id: bounded(128) }
   },
   {
     name: "lucid.load_script_documentation",
@@ -2055,7 +2152,7 @@ var SCRIPT_READ_TOOLS = [
     displayName: "Read script API documentation",
     description: 'Read the documentation and examples for one Lucid script API on a document (exact lowercase name; use "basecanvasediting" for ordinary canvas edits), and make it available to later lucid.run_script calls on that document. Read it before writing a script.',
     capability: "read",
-    refine: { name: bounded(128) }
+    refine: { document_id: bounded(128), name: bounded(128) }
   }
 ];
 var WRITE_TOOLS = [
@@ -2066,7 +2163,7 @@ var WRITE_TOOLS = [
     description: "Change an existing Lucid document by running JavaScript against it, for example to add, move, restyle, or delete shapes and lines. Use APIs from lucid.load_script_documentation as skills.<name>.<method>(...). The source runs as an async function with top-level await and may return a JSON value; it cannot use the network or DOM, must finish within 25 seconds, and its changes are atomic (all reverted if it fails). Read the document first and confirm deletions with the user.",
     capability: "write",
     destructive: true,
-    refine: { source: bounded(2e5) }
+    refine: { document_id: bounded(128), source: bounded(2e5) }
   },
   {
     name: "lucid.create_diagram",
@@ -2074,7 +2171,7 @@ var WRITE_TOOLS = [
     displayName: "Create diagram",
     description: 'Create a new Lucidchart or Lucidspark document from Lucid Standard Import JSON (passed as a string). Before every call, read "lucid://skills/diagram-specification" with lucid.read_resource and follow it exactly; optionally check the JSON with lucid.validate_diagram. Use lucid.create_diagram_from_mermaid for existing Mermaid, lucid.create_sequence_diagram, lucid.create_erd, lucid.create_org_chart, or lucid.create_mind_map when they fit better. Limit 2 MB.',
     capability: "write",
-    refine: { title, product, standard_import_json: bounded(2e6) }
+    refine: { title, product: product2, standard_import_json: bounded(2e6) }
   },
   {
     name: "lucid.create_diagram_from_mermaid",
@@ -2093,8 +2190,8 @@ var WRITE_TOOLS = [
     refine: {
       title,
       product: optionalProduct,
-      entities: { type: "array", minItems: 1, maxItems: 200, items: { type: "object" } },
-      relationships: { type: "array", maxItems: 2e3, items: { type: "object" } }
+      entities: { type: "array", minItems: 1, maxItems: 200, items: erdEntity },
+      relationships: { type: "array", maxItems: 2e3, items: erdRelationship }
     }
   },
   {
@@ -2117,7 +2214,17 @@ var WRITE_TOOLS = [
     capability: "write",
     refine: {
       title,
-      nodes: { type: "array", minItems: 1, maxItems: 1e3, items: { type: "object" } }
+      nodes: {
+        type: "array",
+        minItems: 1,
+        maxItems: 1e3,
+        items: {
+          ...orgNode,
+          additionalProperties: false,
+          required: ["id", "name"],
+          properties: { ...orgNode.properties, managerId: nullable(bounded(3e3)) }
+        }
+      }
     }
   },
   {
@@ -2126,7 +2233,7 @@ var WRITE_TOOLS = [
     displayName: "Create sequence diagram",
     description: 'Create a new Lucid document with a UML sequence diagram from PlantUML sequence markup (max 50 KB). Read "lucid://skills/sequence-diagram-specification" with lucid.read_resource first.',
     capability: "write",
-    refine: { title, product, markup: bounded(51200) }
+    refine: { title, product: product2, markup: bounded(51200) }
   },
   {
     name: "lucid.create_folder",
@@ -2142,13 +2249,13 @@ var WRITE_TOOLS = [
   {
     name: "lucid.update_document",
     upstream: "lucid_update_document",
-    renamedTo: "lucid_update_document_metadata",
     displayName: "Rename or move document",
     description: 'Rename a Lucid document, move it to another folder (numeric folder ID, or "root"), or replace its custom tags (an empty list clears them). Provide at least one change.',
     capability: "write",
     destructive: true,
     idempotent: true,
     refine: {
+      document_id: bounded(128),
       title: nullable(bounded(3e3)),
       custom_tags: nullable({ type: "array", maxItems: 100, items: bounded(256) })
     }
@@ -2556,21 +2663,18 @@ function validateToolInventory(policy, endpoint, tools) {
   const unoffered = [];
   for (const reviewed of policy.tools) {
     if (!served.has(reviewed.capability)) continue;
-    const contract = [...reviewed.replacements ?? [], reviewed.upstream].find(
-      (candidate) => live.has(candidate.name)
-    );
-    if (!contract) {
+    const { replacement, upstream } = reviewed;
+    const name = replacement && live.has(replacement.name) ? replacement.name : upstream.name;
+    const definition = live.get(name);
+    if (!definition) {
       unoffered.push(reviewed.name);
       continue;
     }
-    const upstream = live.get(contract.name);
-    const hints = normalizedHints(upstream.annotations);
-    const pinned = contract.annotations;
-    if (!compatibleUpstreamSchema(upstream.inputSchema, contract.inputSchema) || hints.readOnlyHint !== pinned.readOnlyHint || hints.destructiveHint !== pinned.destructiveHint || hints.idempotentHint !== pinned.idempotentHint || hints.openWorldHint !== pinned.openWorldHint) {
-      paused.push(reviewed.name);
-      continue;
-    }
-    available.set(reviewed.name, contract.name);
+    const hints = normalizedHints(definition.annotations);
+    const matches = (target) => target.name === name && hints.readOnlyHint === target.annotations.readOnlyHint && hints.destructiveHint === target.annotations.destructiveHint && hints.idempotentHint === target.annotations.idempotentHint && hints.openWorldHint === target.annotations.openWorldHint && compatibleUpstreamSchema(definition.inputSchema, target.inputSchema);
+    if (replacement && matches(replacement)) available.set(reviewed.name, replacement);
+    else if (matches(upstream)) available.set(reviewed.name, upstream);
+    else paused.push(reviewed.name);
   }
   if (available.size === 0) {
     throw new IntegrationProviderPublicError(
@@ -2621,11 +2725,12 @@ function validatePolicy(policy) {
       throw new Error(`Remote MCP tool ${tool.name} is declared twice.`);
     }
     names.add(tool.name);
-    for (const contract of [tool.upstream, ...tool.replacements ?? []]) {
-      if (upstreamNames.has(contract.name)) {
-        throw new Error(`Remote MCP upstream tool ${contract.name} is declared twice.`);
+    for (const name of /* @__PURE__ */ new Set([tool.upstream.name, tool.replacement?.name])) {
+      if (name === void 0) continue;
+      if (upstreamNames.has(name)) {
+        throw new Error(`Remote MCP upstream tool ${name} is declared twice.`);
       }
-      upstreamNames.add(contract.name);
+      upstreamNames.add(name);
     }
     if (!capabilities.has(tool.capability)) {
       throw new Error(`Remote MCP tool ${tool.name} has an unserved capability.`);
@@ -4130,7 +4235,10 @@ var RemoteMcpProvider = class {
         await this.#mcpRpc(
           access,
           "tools/call",
-          { name: target, arguments: input },
+          {
+            name: target.name,
+            arguments: target.mapArguments ? target.mapArguments(input) : input
+          },
           commitSignal,
           MCP_TOOL_RESPONSE_BYTES,
           timeout

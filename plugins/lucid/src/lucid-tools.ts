@@ -2,6 +2,7 @@ import type { PluginCapability } from "@tritonai/plugin-sdk";
 
 import { type JsonSchema, manifestInputSchema } from "./remote-mcp/json-schema.js";
 import type { RemoteMcpPolicy, RemoteMcpTool } from "./remote-mcp/RemoteMcpProvider.js";
+import { erdEntity, erdRelationship, orgNode, reviewedReplacement } from "./reviewed-updates.js";
 import { UPSTREAM_TOOLS } from "./upstream-tools.js";
 
 export const LUCID_ORIGIN = "https://mcp.lucid.app";
@@ -51,7 +52,6 @@ const shareRole = { type: "string", enum: ["view", "comment", "edit", "editandsh
 interface ToolSpec {
   readonly name: string;
   readonly upstream: string;
-  readonly renamedTo?: string;
   readonly displayName: string;
   readonly description: string;
   readonly capability: Capability;
@@ -86,7 +86,7 @@ function lucidTool(spec: ToolSpec): RemoteMcpTool {
   return {
     name: spec.name,
     upstreamName: spec.upstream,
-    ...(spec.renamedTo ? { replacements: [{ ...upstream, name: spec.renamedTo }] } : {}),
+    replacement: reviewedReplacement(upstream),
     displayName: spec.displayName,
     description: spec.description,
     capability: spec.capability,
@@ -238,10 +238,11 @@ const SCRIPT_READ_TOOLS: ReadonlyArray<ToolSpec> = [
   {
     name: "lucid.get_script_catalog",
     upstream: "lucid_get_script_catalog",
-    displayName: "List document script APIs",
+    displayName: "List script APIs",
     description:
-      "List the Lucid script APIs available for one document and whether each is preloaded or unavailable. Call before lucid.load_script_documentation when editing an existing document.",
+      "List the Lucid script APIs available to this user and whether each is preloaded or unavailable. Supply the existing document ID for compatibility, then call lucid.load_script_documentation with that ID before editing.",
     capability: "read",
+    refine: { document_id: bounded(128) },
   },
   {
     name: "lucid.load_script_documentation",
@@ -250,7 +251,7 @@ const SCRIPT_READ_TOOLS: ReadonlyArray<ToolSpec> = [
     description:
       'Read the documentation and examples for one Lucid script API on a document (exact lowercase name; use "basecanvasediting" for ordinary canvas edits), and make it available to later lucid.run_script calls on that document. Read it before writing a script.',
     capability: "read",
-    refine: { name: bounded(128) },
+    refine: { document_id: bounded(128), name: bounded(128) },
   },
 ];
 
@@ -263,7 +264,7 @@ const WRITE_TOOLS: ReadonlyArray<ToolSpec> = [
       "Change an existing Lucid document by running JavaScript against it, for example to add, move, restyle, or delete shapes and lines. Use APIs from lucid.load_script_documentation as skills.<name>.<method>(...). The source runs as an async function with top-level await and may return a JSON value; it cannot use the network or DOM, must finish within 25 seconds, and its changes are atomic (all reverted if it fails). Read the document first and confirm deletions with the user.",
     capability: "write",
     destructive: true,
-    refine: { source: bounded(200_000) },
+    refine: { document_id: bounded(128), source: bounded(200_000) },
   },
   {
     name: "lucid.create_diagram",
@@ -293,8 +294,8 @@ const WRITE_TOOLS: ReadonlyArray<ToolSpec> = [
     refine: {
       title,
       product: optionalProduct,
-      entities: { type: "array", minItems: 1, maxItems: 200, items: { type: "object" } },
-      relationships: { type: "array", maxItems: 2_000, items: { type: "object" } },
+      entities: { type: "array", minItems: 1, maxItems: 200, items: erdEntity },
+      relationships: { type: "array", maxItems: 2_000, items: erdRelationship },
     },
   },
   {
@@ -319,7 +320,17 @@ const WRITE_TOOLS: ReadonlyArray<ToolSpec> = [
     capability: "write",
     refine: {
       title,
-      nodes: { type: "array", minItems: 1, maxItems: 1_000, items: { type: "object" } },
+      nodes: {
+        type: "array",
+        minItems: 1,
+        maxItems: 1_000,
+        items: {
+          ...orgNode,
+          additionalProperties: false,
+          required: ["id", "name"],
+          properties: { ...orgNode.properties, managerId: nullable(bounded(3_000)) },
+        },
+      },
     },
   },
   {
@@ -346,7 +357,6 @@ const WRITE_TOOLS: ReadonlyArray<ToolSpec> = [
   {
     name: "lucid.update_document",
     upstream: "lucid_update_document",
-    renamedTo: "lucid_update_document_metadata",
     displayName: "Rename or move document",
     description:
       'Rename a Lucid document, move it to another folder (numeric folder ID, or "root"), or replace its custom tags (an empty list clears them). Provide at least one change.',
@@ -354,6 +364,7 @@ const WRITE_TOOLS: ReadonlyArray<ToolSpec> = [
     destructive: true,
     idempotent: true,
     refine: {
+      document_id: bounded(128),
       title: nullable(bounded(3_000)),
       custom_tags: nullable({ type: "array", maxItems: 100, items: bounded(256) }),
     },

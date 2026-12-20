@@ -212,6 +212,26 @@ describe("Lucid reviewed catalog", () => {
       }),
     ).toContain("pattern");
     expect(validate("lucid.run_script", { document_id: "d" })).toBe("$.source is required");
+    expect(validate("lucid.run_script", { source: "return 1" })).toContain("document_id");
+    expect(validate("lucid.run_script", { document_id: "", source: "return 1" })).toContain(
+      "document_id",
+    );
+    expect(
+      validate("lucid.run_script", { document_id: "d", source: "return 1", relevant_skill: "x" }),
+    ).toContain("not allowed");
+    expect(validate("lucid.load_script_documentation", { name: "basecanvasediting" })).toContain(
+      "document_id",
+    );
+    expect(
+      validate("lucid.create_erd", { title: "t", entities: [{ id: "1" }], relationships: [] }),
+    ).toContain("name");
+    expect(
+      validate("lucid.create_erd", {
+        title: "t",
+        entities: [{ id: "1", name: "User", attributes: [{ name: "id", key: "PK" }] }],
+        relationships: [],
+      }),
+    ).toBeNull();
     expect(validate("lucid.read_resource", { resource_uri: "https://example.invalid" })).toContain(
       "pattern",
     );
@@ -237,7 +257,7 @@ describe("Lucid reviewed catalog", () => {
       live.filter((tool) => UPSTREAM_READONLY_TOOL_NAMES.includes(tool.name)),
     );
     expect(readOnly.paused).toEqual([]);
-    expect([...readOnly.available.values()].toSorted()).toEqual(
+    expect([...readOnly.available.values()].map((tool) => tool.name).toSorted()).toEqual(
       UPSTREAM_READONLY_TOOL_NAMES.filter((name) =>
         LUCID_TOOLS.some((tool) => tool.upstreamName === name && tool.capability === "read"),
       ).toSorted(),
@@ -246,6 +266,43 @@ describe("Lucid reviewed catalog", () => {
     const everything = validateToolInventory(LUCID_POLICY, full!, live);
     expect(everything.paused).toEqual([]);
     expect(everything.available.size).toBe(30);
+  });
+
+  it("keeps reviewed replacements narrow and pauses any further script or safety drift", () => {
+    const current = LUCID_TOOLS.map((tool) => tool.replacement ?? tool.upstream);
+    const full = LUCID_POLICY.endpoints[1]!;
+    const inventory = validateToolInventory(LUCID_POLICY, full, current);
+    expect(inventory.available.size).toBe(30);
+    expect(inventory.paused).toEqual([]);
+    expect(inventory.unoffered).toEqual([]);
+    const changed = validateToolInventory(
+      LUCID_POLICY,
+      full,
+      current.map((tool) => {
+        if (tool.name === "lucid_run_script")
+          return {
+            ...tool,
+            inputSchema: { ...tool.inputSchema, required: ["source", "other_document"] },
+          };
+        if (tool.name === "lucid_get_script_catalog")
+          return {
+            ...tool,
+            annotations: { ...tool.annotations, readOnlyHint: false },
+          };
+        if (tool.name === "lucid_copy_document_style")
+          return {
+            ...tool,
+            annotations: { ...tool.annotations, destructiveHint: true },
+          };
+        return tool;
+      }),
+    );
+    expect(changed.paused).toEqual([
+      "lucid.copy_document_style",
+      "lucid.get_script_catalog",
+      "lucid.run_script",
+    ]);
+    expect(changed.available.size).toBe(27);
   });
 
   it("does not fall back to an older write when the preferred contract changes", () => {

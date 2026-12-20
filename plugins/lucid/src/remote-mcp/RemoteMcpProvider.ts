@@ -99,6 +99,11 @@ export interface UpstreamToolSnapshot {
   readonly inputSchema: JsonSchema;
 }
 
+export interface RemoteMcpTarget extends UpstreamToolSnapshot {
+  /** Local, reviewed argument translation for this exact contract only. */
+  readonly mapArguments?: (input: JsonObject) => JsonObject;
+}
+
 /** A reviewed local tool with a single dispatch target per verified session. */
 export interface RemoteMcpTool {
   readonly name: string;
@@ -114,8 +119,8 @@ export interface RemoteMcpTool {
   readonly inputSchema: JsonSchema;
   /** The pinned upstream definition that drift detection compares against. */
   readonly upstream: UpstreamToolSnapshot;
-  /** Reviewed replacements, in preference order. Only one name is selected, before dispatch. */
-  readonly replacements?: ReadonlyArray<UpstreamToolSnapshot>;
+  /** A newer contract, possibly under the same name. */
+  readonly replacement?: RemoteMcpTarget;
 }
 
 export interface RemoteMcpEndpoint {
@@ -267,7 +272,7 @@ function normalizedHints(value: unknown): UpstreamToolAnnotations {
 }
 
 export interface ToolInventory {
-  readonly available: ReadonlyMap<string, string>;
+  readonly available: ReadonlyMap<string, RemoteMcpTarget>;
   /** Reviewed tools whose upstream contract or safety hints changed. */
   readonly paused: ReadonlyArray<string>;
   /** Reviewed tools for this endpoint's abilities that the endpoint does not list. */
@@ -295,32 +300,31 @@ export function validateToolInventory(
     live.set(name, tool);
   }
   const served = new Set(endpoint.capabilities);
-  const available = new Map<string, string>();
+  const available = new Map<string, RemoteMcpTarget>();
   const paused: string[] = [];
   const unoffered: string[] = [];
   for (const reviewed of policy.tools) {
     if (!served.has(reviewed.capability)) continue;
-    const contract = [...(reviewed.replacements ?? []), reviewed.upstream].find((candidate) =>
-      live.has(candidate.name),
-    );
-    if (!contract) {
+    // Pick the name before checking its contract. If a renamed operation drifts, never
+    // silently fall back to dispatching a different write.
+    const { replacement, upstream } = reviewed;
+    const name = replacement && live.has(replacement.name) ? replacement.name : upstream.name;
+    const definition = live.get(name);
+    if (!definition) {
       unoffered.push(reviewed.name);
       continue;
     }
-    const upstream = live.get(contract.name)!;
-    const hints = normalizedHints(upstream.annotations);
-    const pinned = contract.annotations;
-    if (
-      !compatibleUpstreamSchema(upstream.inputSchema, contract.inputSchema) ||
-      hints.readOnlyHint !== pinned.readOnlyHint ||
-      hints.destructiveHint !== pinned.destructiveHint ||
-      hints.idempotentHint !== pinned.idempotentHint ||
-      hints.openWorldHint !== pinned.openWorldHint
-    ) {
-      paused.push(reviewed.name);
-      continue;
-    }
-    available.set(reviewed.name, contract.name);
+    const hints = normalizedHints(definition.annotations);
+    const matches = (target: RemoteMcpTarget) =>
+      target.name === name &&
+      hints.readOnlyHint === target.annotations.readOnlyHint &&
+      hints.destructiveHint === target.annotations.destructiveHint &&
+      hints.idempotentHint === target.annotations.idempotentHint &&
+      hints.openWorldHint === target.annotations.openWorldHint &&
+      compatibleUpstreamSchema(definition.inputSchema, target.inputSchema);
+    if (replacement && matches(replacement)) available.set(reviewed.name, replacement);
+    else if (matches(upstream)) available.set(reviewed.name, upstream);
+    else paused.push(reviewed.name);
   }
   if (available.size === 0) {
     throw new IntegrationProviderPublicError(
@@ -392,11 +396,12 @@ function validatePolicy(policy: RemoteMcpPolicy): URL {
       throw new Error(`Remote MCP tool ${tool.name} is declared twice.`);
     }
     names.add(tool.name);
-    for (const contract of [tool.upstream, ...(tool.replacements ?? [])]) {
-      if (upstreamNames.has(contract.name)) {
-        throw new Error(`Remote MCP upstream tool ${contract.name} is declared twice.`);
+    for (const name of new Set([tool.upstream.name, tool.replacement?.name])) {
+      if (name === undefined) continue;
+      if (upstreamNames.has(name)) {
+        throw new Error(`Remote MCP upstream tool ${name} is declared twice.`);
       }
-      upstreamNames.add(contract.name);
+      upstreamNames.add(name);
     }
     if (!capabilities.has(tool.capability)) {
       throw new Error(`Remote MCP tool ${tool.name} has an unserved capability.`);
@@ -433,7 +438,7 @@ export class RemoteMcpProvider {
   #sessionVerified = false;
   /** The access token the verified session belongs to. */
   #sessionAccess: AccessToken | null = null;
-  #availableTools: ReadonlyMap<string, string> = new Map();
+  #availableTools: ReadonlyMap<string, RemoteMcpTarget> = new Map();
   #pausedTools: ReadonlyArray<string> = [];
   #unofferedTools: ReadonlyArray<string> = [];
   /** The last refresh hit a transient outage; the stored grant is fine and the next prepare retries. */
@@ -2289,7 +2294,10 @@ export class RemoteMcpProvider {
         await this.#mcpRpc(
           access,
           "tools/call",
-          { name: target, arguments: input },
+          {
+            name: target.name,
+            arguments: target.mapArguments ? target.mapArguments(input) : input,
+          },
           commitSignal,
           MCP_TOOL_RESPONSE_BYTES,
           timeout,
