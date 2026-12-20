@@ -591,7 +591,11 @@ describe("RemoteMcpProvider", () => {
       expect(calls).toEqual([name(before)]);
       expect(result).toMatchObject({ isError: true, content: [{ text: /changed.*not run/u }] });
       // A new, separately approved call can use the new target.
-      await provider.invoke("lucid.update_document", input, invocation(true));
+      const next = invocation(true);
+      await expect(provider.invoke("lucid.update_document", input, next)).resolves.toMatchObject({
+        content: [{ text: "ok" }],
+      });
+      expect(next.beginCommit).toHaveBeenCalledOnce();
     } else {
       expect(result).toMatchObject({ content: [{ text: "ok" }] });
     }
