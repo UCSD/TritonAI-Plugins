@@ -2814,6 +2814,10 @@ var RemoteMcpProvider = class {
     );
     return run;
   }
+  #verifiedAccess() {
+    const access = this.#accessToken;
+    return access && this.#sessionVerified && this.#sessionAccess === access && access.expiresAt - ACCESS_TOKEN_CALL_MARGIN_MS > Date.now() ? access : null;
+  }
   #resetSession() {
     this.#protocol = null;
     this.#sessionId = null;
@@ -3268,10 +3272,7 @@ var RemoteMcpProvider = class {
       );
     }
     if (response.status === 404 && (sentSession !== null || !current)) {
-      if (current && this.#sessionId === sentSession) {
-        this.#sessionId = null;
-        this.#sessionVerified = false;
-      }
+      if (current && this.#sessionId === sentSession) this.#resetSession();
       throw new SessionInvalidError(`${this.#name} MCP session expired.`);
     }
     if (response.status === 429) {
@@ -3608,8 +3609,10 @@ var RemoteMcpProvider = class {
         };
       }
       const endpoint = this.#endpointForPath(credential.endpoint);
-      const paused = this.#pausedTools.length > 0 ? ` Paused until the plugin is updated because ${this.#name} changed them: ${this.#pausedTools.join(", ")}.` : "";
-      const unoffered = this.#unofferedTools.length > 0 ? ` Not offered by ${this.#name} on this connection: ${this.#unofferedTools.join(", ")}.` : "";
+      const verified = this.#verifiedAccess()?.endpoint.path === credential.endpoint;
+      const paused = verified && this.#pausedTools.length > 0 ? ` Paused until the plugin is updated because ${this.#name} changed them: ${this.#pausedTools.join(", ")}.` : "";
+      const unoffered = verified && this.#unofferedTools.length > 0 ? ` Not offered by ${this.#name} on this connection: ${this.#unofferedTools.join(", ")}.` : "";
+      const inventory = verified ? paused + unoffered : " The tool list has not been verified for this session. The next request will check it.";
       return {
         state: "connected",
         accountLabel: `${this.#name} (${endpoint.label})`,
@@ -3620,7 +3623,7 @@ var RemoteMcpProvider = class {
             ...this.#unofferedTools.map((name) => [name, "not_offered"])
           ])
         } : {},
-        message: `Connected with your own ${this.#name} permissions (${endpoint.label.toLowerCase()} access).${paused}${unoffered}${this.#renewalDeferred ? ` ${this.#name} was briefly unavailable while renewing access; the next request retries.` : ""}`
+        message: `Connected with your own ${this.#name} permissions (${endpoint.label.toLowerCase()} access).${inventory}${this.#renewalDeferred ? ` ${this.#name} was briefly unavailable while renewing access; the next request retries.` : ""}`
       };
     } catch {
       return {
@@ -4181,8 +4184,8 @@ var RemoteMcpProvider = class {
       );
     }
     const generation = this.#generation;
-    const access = this.#accessToken;
-    if (!access || access.expiresAt - ACCESS_TOKEN_CALL_MARGIN_MS <= Date.now() || !this.#sessionVerified || this.#sessionAccess !== access || this.#closed || this.#disconnecting || this.#uncertainCredentialState) {
+    const access = this.#verifiedAccess();
+    if (!access || this.#closed || this.#disconnecting || this.#uncertainCredentialState) {
       throw new IntegrationProviderPublicError(
         this.#renewalDeferred && !this.#uncertainCredentialState ? `${this.#name} was briefly unavailable while renewing access, so this call was not run. Try again in a moment.` : `${this.#name} access is not prepared. Reconnect if this continues.`
       );

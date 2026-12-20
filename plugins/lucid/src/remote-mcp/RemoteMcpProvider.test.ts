@@ -1419,6 +1419,68 @@ describe("RemoteMcpProvider", () => {
     expect(secrets.values.has(OAUTH_SECRET_SUFFIX)).toBe(false);
   });
 
+  it("withdraws stale restrictions while recovering a session and after a failed tool list", async () => {
+    const listing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let recovering = false;
+    let failList = true;
+    const mock = remote({
+      rotateSessions: true,
+      tools: (endpoint) =>
+        recovering
+          ? liveTools(endpoint).filter((entry) => entry.name !== "example_create")
+          : liveTools(endpoint).map((entry) =>
+              entry.name === "example_create" ? { ...entry, inputSchema: {} } : entry,
+            ),
+    });
+    const fetchImplementation = (async (input: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (body.method === "tools/call" && !recovering) {
+        recovering = true;
+        return json({ error: "session not found" }, 404);
+      }
+      if (body.method === "tools/list" && recovering && failList) {
+        listing.resolve();
+        await release.promise;
+        return json({ error: "unavailable" }, 503);
+      }
+      return mock.fetchImplementation(input, init);
+    }) as typeof fetch;
+    const provider = new RemoteMcpProvider(POLICY, memorySecrets().service, fetchImplementation);
+    const status = () =>
+      provider.status({ signal: new AbortController().signal, includeToolAvailability: true });
+    await authorize(provider, ["read", "write"]);
+    expect((await status()).unavailableTools).toEqual({ "example.create": "paused" });
+    const read = provider.invoke("example.fetch", { documentId: "d" }, invocation(false));
+    await listing.promise;
+    const pending = await status();
+    release.resolve();
+    await expect(read).rejects.toThrow();
+    for (const snapshot of [pending, await status()]) {
+      expect(snapshot.state).toBe("connected");
+      expect(snapshot.unavailableTools).toBeUndefined();
+      expect(snapshot.message).not.toContain("example.create");
+      expect(snapshot.message).toContain("tool list has not been verified");
+    }
+    await expect(
+      provider.invoke("example.create", { documentId: "d" }, invocation(true)),
+    ).rejects.toThrow(/not prepared/u);
+    failList = false;
+    await provider.prepare(lifecycle());
+    const recovered = await status();
+    expect(recovered.unavailableTools).toEqual({ "example.create": "not_offered" });
+    expect(recovered.message).not.toMatch(/Paused|not been verified/u);
+    const expired = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_600_000);
+    try {
+      const stale = await status();
+      expect(stale.unavailableTools).toBeUndefined();
+      expect(stale.message).not.toContain("example.create");
+    } finally {
+      expired.mockRestore();
+      await provider.close();
+    }
+  });
+
   it("does not let a late 404 for an expired session clear the session that replaced it", async () => {
     const mock = remote({ rotateSessions: true });
     let releaseSecond: (response: Response) => void = () => undefined;

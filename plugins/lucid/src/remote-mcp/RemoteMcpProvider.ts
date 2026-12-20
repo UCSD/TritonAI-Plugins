@@ -507,6 +507,16 @@ export class RemoteMcpProvider {
     return run;
   }
 
+  #verifiedAccess(): AccessToken | null {
+    const access = this.#accessToken;
+    return access &&
+      this.#sessionVerified &&
+      this.#sessionAccess === access &&
+      access.expiresAt - ACCESS_TOKEN_CALL_MARGIN_MS > Date.now()
+      ? access
+      : null;
+  }
+
   #resetSession(): void {
     this.#protocol = null;
     this.#sessionId = null;
@@ -1106,10 +1116,7 @@ export class RemoteMcpProvider {
     if (response.status === 404 && (sentSession !== null || !current)) {
       // Only the session this request used is gone. A late 404 for a session another call has
       // already replaced must not clear the replacement.
-      if (current && this.#sessionId === sentSession) {
-        this.#sessionId = null;
-        this.#sessionVerified = false;
-      }
+      if (current && this.#sessionId === sentSession) this.#resetSession();
       throw new SessionInvalidError(`${this.#name} MCP session expired.`);
     }
     if (response.status === 429) {
@@ -1540,14 +1547,19 @@ export class RemoteMcpProvider {
         };
       }
       const endpoint = this.#endpointForPath(credential.endpoint)!;
+      // A stored grant survives session expiry. The old inventory does not.
+      const verified = this.#verifiedAccess()?.endpoint.path === credential.endpoint;
       const paused =
-        this.#pausedTools.length > 0
+        verified && this.#pausedTools.length > 0
           ? ` Paused until the plugin is updated because ${this.#name} changed them: ${this.#pausedTools.join(", ")}.`
           : "";
       const unoffered =
-        this.#unofferedTools.length > 0
+        verified && this.#unofferedTools.length > 0
           ? ` Not offered by ${this.#name} on this connection: ${this.#unofferedTools.join(", ")}.`
           : "";
+      const inventory = verified
+        ? paused + unoffered
+        : " The tool list has not been verified for this session. The next request will check it.";
       return {
         state: "connected",
         accountLabel: `${this.#name} (${endpoint.label})`,
@@ -1560,7 +1572,7 @@ export class RemoteMcpProvider {
               ]),
             }
           : {}),
-        message: `Connected with your own ${this.#name} permissions (${endpoint.label.toLowerCase()} access).${paused}${unoffered}${
+        message: `Connected with your own ${this.#name} permissions (${endpoint.label.toLowerCase()} access).${inventory}${
           this.#renewalDeferred
             ? ` ${this.#name} was briefly unavailable while renewing access; the next request retries.`
             : ""
@@ -2217,16 +2229,8 @@ export class RemoteMcpProvider {
       );
     }
     const generation = this.#generation;
-    const access = this.#accessToken;
-    if (
-      !access ||
-      access.expiresAt - ACCESS_TOKEN_CALL_MARGIN_MS <= Date.now() ||
-      !this.#sessionVerified ||
-      this.#sessionAccess !== access ||
-      this.#closed ||
-      this.#disconnecting ||
-      this.#uncertainCredentialState
-    ) {
+    const access = this.#verifiedAccess();
+    if (!access || this.#closed || this.#disconnecting || this.#uncertainCredentialState) {
       throw new IntegrationProviderPublicError(
         this.#renewalDeferred && !this.#uncertainCredentialState
           ? `${this.#name} was briefly unavailable while renewing access, so this call was not run. Try again in a moment.`
