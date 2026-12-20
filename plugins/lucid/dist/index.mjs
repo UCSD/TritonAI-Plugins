@@ -4201,7 +4201,7 @@ var RemoteMcpProvider = class {
       }
       return target;
     };
-    assertAvailable();
+    const initialTargetName = assertAvailable().name;
     let admitted = false;
     let signal = context?.signal;
     if (write) {
@@ -4231,6 +4231,11 @@ var RemoteMcpProvider = class {
         );
       }
       const target = assertAvailable();
+      if (write && target.name !== initialTargetName) {
+        return rejectedToolResult(
+          `${this.#name} changed the operation during session recovery, so this write was not run. Start a new request to use the updated operation.`
+        );
+      }
       const result = asRecord(
         await this.#mcpRpc(
           access,

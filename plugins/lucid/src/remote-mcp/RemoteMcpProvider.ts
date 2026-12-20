@@ -2249,7 +2249,7 @@ export class RemoteMcpProvider {
       }
       return target;
     };
-    assertAvailable();
+    const initialTargetName = assertAvailable().name;
     let admitted = false;
     let signal: AbortSignal | undefined = context?.signal;
     if (write) {
@@ -2290,6 +2290,12 @@ export class RemoteMcpProvider {
       // Re-checked on every attempt: a recovered session re-verifies the catalog and may have
       // paused or dropped this tool.
       const target = assertAvailable();
+      // Recovery can select a different reviewed alias. One admission covers only one write target.
+      if (write && target.name !== initialTargetName) {
+        return rejectedToolResult(
+          `${this.#name} changed the operation during session recovery, so this write was not run. Start a new request to use the updated operation.`,
+        );
+      }
       const result = asRecord(
         await this.#mcpRpc(
           access,

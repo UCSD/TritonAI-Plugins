@@ -554,6 +554,51 @@ describe("RemoteMcpProvider", () => {
     expect(events).toEqual(["beginCommit", "beginCommit"]);
   });
 
+  it.each([
+    ["October", "December"],
+    ["December", "October"],
+    ["December", "December"],
+  ])("checks the write target on session recovery from %s to %s", async (before, after) => {
+    const calls: string[] = [];
+    const mock = remote({
+      rotateSessions: true,
+      tools: () =>
+        (calls.length ? after : before) === "December"
+          ? decemberCatalog
+          : LUCID_POLICY.tools.map(({ upstream }) => upstream),
+    });
+    const fetchImplementation = (async (input: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (body.method === "tools/call") {
+        calls.push(body.params.name);
+        if (calls.length === 1) return json({ error: "session not found" }, 404);
+      }
+      return mock.fetchImplementation(input, init);
+    }) as typeof fetch;
+    const provider = new RemoteMcpProvider(
+      { ...LUCID_POLICY, origin: ORIGIN },
+      memorySecrets().service,
+      fetchImplementation,
+    );
+    await authorize(provider, ["read", "write"]);
+    const input = { document_id: "936120f6-8431-4733-a4f0-d17f70c20b9e", title: "Revised" };
+    const context = invocation(true);
+    const result = await provider.invoke("lucid.update_document", input, context);
+    expect(context.beginCommit).toHaveBeenCalledOnce();
+    const name = (catalog: string) =>
+      catalog === "December" ? "lucid_update_document_metadata" : "lucid_update_document";
+    if (before !== after) {
+      expect(calls).toEqual([name(before)]);
+      expect(result).toMatchObject({ isError: true, content: [{ text: /changed.*not run/u }] });
+      // A new, separately approved call can use the new target.
+      await provider.invoke("lucid.update_document", input, invocation(true));
+    } else {
+      expect(result).toMatchObject({ content: [{ text: "ok" }] });
+    }
+    expect(calls).toEqual([name(before), name(after)]);
+    await provider.close();
+  });
+
   it("translates only the root manager for the new org chart contract", async () => {
     const mock = remote({
       tools: () => decemberCatalog,
