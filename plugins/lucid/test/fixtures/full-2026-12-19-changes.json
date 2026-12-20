@@ -1,0 +1,413 @@
+[
+  {
+    "name": "lucid_copy_document_style",
+    "inputSchema": {
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "page_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["document"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "lucid_create_org_chart",
+    "inputSchema": {
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "managerId": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              },
+              "imageUrl": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["title", "nodes"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "lucid_create_diagram_from_specification",
+    "inputSchema": {
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "standard_import_json": {
+          "type": "string"
+        },
+        "product": {
+          "default": "lucidchart",
+          "type": "string"
+        },
+        "use_assisted_layout": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": ["title", "standard_import_json"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "lucid_create_sequence_diagram",
+    "inputSchema": {
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "markup": {
+          "type": "string"
+        },
+        "product": {
+          "default": "lucidchart",
+          "type": "string"
+        }
+      },
+      "required": ["title", "markup"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "lucid_create_erd",
+    "inputSchema": {
+      "$defs": {
+        "ErdAttribute": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "key": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": ["name"],
+          "type": "object"
+        },
+        "ErdEntity": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "attributes": {
+              "items": {
+                "$ref": "#/$defs/ErdAttribute"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["id", "name"],
+          "type": "object"
+        },
+        "ErdRelationship": {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "fromAttribute": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "to": {
+              "type": "string"
+            },
+            "toAttribute": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "fromCardinality": {
+              "anyOf": [
+                {
+                  "enum": ["one", "many", "zeroOrOne", "zeroOrMore", "oneOrMore", "exactlyOne"],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "toCardinality": {
+              "anyOf": [
+                {
+                  "enum": ["one", "many", "zeroOrOne", "zeroOrMore", "oneOrMore", "exactlyOne"],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": ["from", "to"],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "entities": {
+          "items": {
+            "$ref": "#/$defs/ErdEntity"
+          },
+          "type": "array"
+        },
+        "relationships": {
+          "items": {
+            "$ref": "#/$defs/ErdRelationship"
+          },
+          "type": "array"
+        },
+        "product": {
+          "default": "lucidchart",
+          "type": "string"
+        }
+      },
+      "required": ["title", "entities", "relationships"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "lucid_get_script_catalog",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "lucid_run_script",
+    "inputSchema": {
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "relevant_skill": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["source"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "lucid_load_script_documentation",
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["name"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "lucid_update_document_metadata",
+    "inputSchema": {
+      "properties": {
+        "document_id": {
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "const": "root",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "custom_tags": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": ["document_id"],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
+  }
+]

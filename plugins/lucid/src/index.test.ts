@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import manifest from "../.tritonai-plugin/plugin.json" with { type: "json" };
+import { decemberCatalog, decemberChanges } from "../test/december-catalog.ts";
 import type { IntegrationSecretStore } from "./host-contract.ts";
 import { createIntegrationProvider } from "./index.ts";
 import {
@@ -10,7 +11,11 @@ import {
   LUCID_POLICY,
   LUCID_TOOLS,
 } from "./lucid-tools.ts";
-import { compatibleUpstreamSchema, compileSchema } from "./remote-mcp/json-schema.ts";
+import {
+  compatibleUpstreamSchema,
+  compileSchema,
+  schemaContract,
+} from "./remote-mcp/json-schema.ts";
 import { RemoteMcpProvider, validateToolInventory } from "./remote-mcp/RemoteMcpProvider.ts";
 import { UPSTREAM_READONLY_TOOL_NAMES, UPSTREAM_TOOLS } from "./upstream-tools.ts";
 
@@ -269,12 +274,26 @@ describe("Lucid reviewed catalog", () => {
   });
 
   it("keeps reviewed replacements narrow and pauses any further script or safety drift", () => {
-    const current = LUCID_TOOLS.map((tool) => tool.replacement ?? tool.upstream);
+    const current = decemberCatalog;
     const full = LUCID_POLICY.endpoints[1]!;
     const inventory = validateToolInventory(LUCID_POLICY, full, current);
     expect(inventory.available.size).toBe(30);
     expect(inventory.paused).toEqual([]);
     expect(inventory.unoffered).toEqual([]);
+    const replacements = LUCID_TOOLS.flatMap(({ name, replacement }) =>
+      replacement ? [{ name, replacement }] : [],
+    );
+    expect(replacements.map(({ replacement }) => replacement.name).toSorted()).toEqual(
+      decemberChanges.map(({ name }) => name).toSorted(),
+    );
+    for (const { name, replacement } of replacements) {
+      const captured = decemberChanges.find((tool) => tool.name === replacement.name)!;
+      expect(inventory.available.get(name), name).toBe(replacement);
+      // Runtime compatibility tolerates optional additions. The reviewed snapshot must be exact.
+      expect(schemaContract(replacement.inputSchema), name).toEqual(
+        schemaContract(captured.inputSchema),
+      );
+    }
     const changed = validateToolInventory(
       LUCID_POLICY,
       full,

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { decemberCatalog } from "../../test/december-catalog.ts";
 import { LUCID_POLICY } from "../lucid-tools.ts";
 import type {
   IntegrationInvocationContext,
@@ -510,44 +511,7 @@ describe("RemoteMcpProvider", () => {
 
   it.each(["October", "December"])("edits one document with the %s Lucid API", async (catalog) => {
     const current = catalog === "December";
-    const documentId = { anyOf: [{ type: "string" }, { type: "null" }], default: null };
-    // Wire shapes from the 2026-12-19 full endpoint, independent of the routing table.
-    const tools = LUCID_POLICY.tools.map(({ upstream }) => {
-      if (!current) return upstream;
-      switch (upstream.name) {
-        case "lucid_get_script_catalog":
-          return { ...upstream, inputSchema: { type: "object", properties: {} } };
-        case "lucid_load_script_documentation":
-          return {
-            ...upstream,
-            inputSchema: {
-              type: "object",
-              required: ["name"],
-              properties: {
-                name: { type: "string" },
-                document_id: documentId,
-              },
-            },
-          };
-        case "lucid_run_script":
-          return {
-            ...upstream,
-            inputSchema: {
-              type: "object",
-              required: ["source"],
-              properties: {
-                source: { type: "string" },
-                document_id: documentId,
-                relevant_skill: documentId,
-              },
-            },
-          };
-        case "lucid_update_document":
-          return { ...upstream, name: "lucid_update_document_metadata" };
-        default:
-          return upstream;
-      }
-    });
+    const tools = current ? decemberCatalog : LUCID_POLICY.tools.map(({ upstream }) => upstream);
     const mock = remote({ tools: () => tools });
     const provider = new RemoteMcpProvider(
       { ...LUCID_POLICY, origin: ORIGIN },
@@ -592,7 +556,7 @@ describe("RemoteMcpProvider", () => {
 
   it("translates only the root manager for the new org chart contract", async () => {
     const mock = remote({
-      tools: () => LUCID_POLICY.tools.map((tool) => tool.replacement ?? tool.upstream),
+      tools: () => decemberCatalog,
     });
     const provider = new RemoteMcpProvider(
       { ...LUCID_POLICY, origin: ORIGIN },
