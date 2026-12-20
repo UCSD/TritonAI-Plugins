@@ -7,11 +7,12 @@ export interface UpstreamToolSnapshot {
   readonly title: string;
   readonly annotations: {
     readonly readOnlyHint: boolean;
-    readonly destructiveHint: boolean;
-    readonly idempotentHint: boolean;
+    readonly destructiveHint?: boolean;
+    readonly idempotentHint?: boolean;
     readonly openWorldHint: boolean;
   };
   readonly inputSchema: JsonSchema;
+  readonly _meta?: { readonly ui: { readonly visibility: ReadonlyArray<string> } };
 }
 
 type JsonSchema = { readonly [key: string]: unknown };
@@ -27,6 +28,69 @@ function asSchema(value: unknown, path: string): JsonSchema {
     throw new Error(`n8n upstream schema at ${path} is not an object.`);
   }
   return value as JsonSchema;
+}
+
+// n8n uses a recursive definition for a fixed workflow-tool input on an Agent. The
+// invocation boundary already enforces finite, bounded JSON. Only that exact definition
+// can be represented by an unconstrained JSON value here.
+const jsonRef = { $ref: "#/$defs/__schema0" };
+const jsonDefinitions = {
+  __schema0: {
+    anyOf: [
+      { type: "string" },
+      { type: "number" },
+      { type: "boolean" },
+      { type: "null" },
+      { type: "object", propertyNames: { type: "string" }, additionalProperties: jsonRef },
+      { type: "array", items: jsonRef },
+    ],
+  },
+};
+
+// Effect emits anyOf for unions. This preserves oneOf only when a required literal
+// distinguishes each branch. Keep the unmodified wire schema for discovery.
+export function decoderSchema(input: JsonSchema): JsonSchema {
+  const { $defs, ...root } = input;
+  if ($defs !== undefined && !NodeUtil.isDeepStrictEqual($defs, jsonDefinitions)) {
+    throw new Error("Unsupported n8n input definitions.");
+  }
+  function visit(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(visit);
+    if (!plainRecord(value)) return value;
+    if (typeof value.$ref === "string") {
+      if ($defs && NodeUtil.isDeepStrictEqual(value, jsonRef)) return {};
+      throw new Error("Unsupported n8n input reference.");
+    }
+    if (Array.isArray(value.oneOf)) {
+      const branches = value.oneOf as unknown[];
+      const first = branches[0];
+      const disjoint =
+        plainRecord(first) &&
+        Array.isArray(first.required) &&
+        first.required.some((key: string) => {
+          const literals = new Set<unknown>();
+          for (const member of branches) {
+            if (
+              !plainRecord(member) ||
+              member.type !== "object" ||
+              !Array.isArray(member.required) ||
+              !member.required.includes(key) ||
+              !plainRecord(member.properties)
+            )
+              return false;
+            const field = member.properties[key];
+            if (!plainRecord(field) || !supportedLiteral(field.const)) return false;
+            literals.add(field.const);
+          }
+          return literals.size === branches.length;
+        });
+      if (!disjoint || "anyOf" in value) throw new Error("Ambiguous n8n input union.");
+      const { oneOf, ...rest } = value;
+      return visit({ ...rest, anyOf: oneOf });
+    }
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, visit(child)]));
+  }
+  return visit(root) as JsonSchema;
 }
 
 function numberKeyword(schema: JsonSchema, key: string): number | undefined {
@@ -54,6 +118,27 @@ const ANNOTATIONS = new Set(["$comment", "default", "description", "examples", "
 
 function plainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// A missing visibility list allows model access. Malformed metadata must fail both
+// live discovery and the release check, even when the malformed container is null.
+export function toolVisibility(meta: unknown): readonly string[] | undefined | null {
+  if (meta === undefined) return undefined;
+  if (!plainRecord(meta)) return null;
+  if (meta.ui === undefined) return undefined;
+  if (!plainRecord(meta.ui)) return null;
+  const visibility = meta.ui.visibility;
+  if (visibility === undefined) return undefined;
+  return Array.isArray(visibility) &&
+    visibility.length > 0 &&
+    visibility.every((entry) => entry === "app" || entry === "model")
+    ? visibility
+    : null;
+}
+
+export function modelVisible(meta: unknown): boolean {
+  const visibility = toolVisibility(meta);
+  return visibility === undefined || (visibility !== null && visibility.includes("model"));
 }
 
 /**
@@ -185,7 +270,14 @@ function objectSchema(schema: JsonSchema, path: string): Schema.Top {
             asSchema(schema.additionalProperties, `${path}.additionalProperties`),
             `${path}.additionalProperties`,
           );
-    return Schema.Record(Schema.String, values);
+    const record = Schema.Record(Schema.String, values);
+    if (schema.propertyNames === undefined) return record;
+    const keys = asSchema(schema.propertyNames, `${path}.propertyNames`);
+    if (keys.type !== "string") throw new Error(`Unsupported n8n map keys at ${path}.`);
+    // A refined Record key silently filters nonmatching entries. Validate the whole map.
+    return Object.keys(keys).length === 1
+      ? record
+      : record.check(Schema.isPropertyNames(stringSchema(keys)));
   }
   if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) {
     throw new Error(`n8n upstream schema at ${path} mixes properties with open members.`);
@@ -202,20 +294,20 @@ function objectSchema(schema: JsonSchema, path: string): Schema.Top {
   return Schema.Struct(fields);
 }
 
+function supportedLiteral(value: unknown): value is string | number | boolean | null {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
 function literalSchema(values: ReadonlyArray<unknown>, path: string): Schema.Top {
-  if (
-    values.length === 0 ||
-    !values.every(
-      (value) =>
-        value === null ||
-        typeof value === "string" ||
-        typeof value === "boolean" ||
-        (typeof value === "number" && Number.isFinite(value)),
-    )
-  ) {
+  if (values.length === 0 || !values.every(supportedLiteral)) {
     throw new Error(`n8n upstream schema at ${path} has unsupported literal values.`);
   }
-  const literals = values as ReadonlyArray<string | number | boolean | null>;
+  const literals = values;
   if (literals.length === 1) {
     return literals[0] === null ? Schema.Null : Schema.Literal(literals[0]!);
   }

@@ -2,13 +2,13 @@
 
 `@tritonai/plugin-n8n` is the first production integration built on the TritonAI Plugin SDK. It
 connects TritonAI Harness to UC San Diego's remote n8n MCP server without n8n-specific Harness or
-Installer code. n8n owns workflow behavior and authorization; this package owns browser OAuth,
+Installer code. n8n owns workflow behavior and authorization. This package owns browser OAuth,
 PKCE, the reviewed tool surface, input validation, and bounded Streamable HTTP transport.
 
 Each user signs in to n8n in their system browser. The provider uses OAuth discovery and dynamic
 client registration, requests the reviewed Read and Write scope ceiling, and stores tokens only
-through the SDK's package-scoped secret facade. The user's n8n consent choice is authoritative:
-Read only grants the complete read bundle, while All grants Read and Write. Harness reflects that
+through the SDK's package-scoped secret facade. The user's n8n consent choice determines access.
+Read only grants the offered read scopes, while All grants both read and write scopes. Harness reflects that
 grant instead of offering a competing capability switch. There is no API key, shared account,
 client secret, embedded browser, generic REST client, or n8n API reimplementation.
 
@@ -50,39 +50,71 @@ own tool list decides which individual tools that grant unlocks. n8n remains the
 boundary. The SDK host still requires explicit approval and one commit admission before every
 mutating call, including workflow execution, Agent chat, publishing, and community-node installs.
 
-Read covers workflows, executions, projects, folders, tags, credential metadata, node references,
-Data Tables, Agents, instance activity, and saved building preferences. Write adds workflow
-execution, creation, updates, publishing, and archiving; folder and Data Table changes; building,
-publishing, and chatting with Agents; and installing verified community nodes.
+Read covers workflow and execution data, dependency and node lookups, projects, folders, tags,
+credential metadata, Data Tables, Agents and sessions, skills, activity, preferences, migration
+reports, and custom MCP servers. Write can also manage those resources where n8n permits it,
+change credential descriptions, run workflows and Agents, and install verified community nodes.
+
+Existing tokens retain their original permissions. If an instance supports a new feature and
+the current token lacks its scope, disconnect and reconnect that environment to review the new
+consent request. Reconnecting cannot enable a server feature or grant a missing project role.
+
+Before rolling back to 1.2.0, disconnect each signed-in environment in 1.3.0 and verify that
+status no longer reports pending revocation. Sign in again after rollback. Version 1.2.0 cannot
+read grants with newer scopes. For those grants, the plugin also records the current refresh
+handle in that environment's encrypted revocation queue. If rollback already happened, use
+Disconnect in 1.2.0 and retry when online until revocation is confirmed, then give fresh consent.
+The queue is drained only when the active sign-in is absent.
+
+For `verify_agent_mcp_server`, confirm the destination and selected credential before approval.
+Direct credential-backed probes require HTTPS without URL credentials. n8n resolves registry
+expressions and applies its credential domain policy. In 3.7.4, n8n's authenticated fetch
+stops adding credential headers after a redirect crosses origins.
+
+Use `search_workflows` with `availableInMCP: true` to find workflows that permit MCP access.
+Read `get_workflow_details` for the exact trigger and input shape, requesting `includePinData` only
+when needed. An Execute Workflow Trigger takes `inputs.workflowInputs`. For a form, use
+`open_workflow_form` to inspect fields. The preview uses keys such as `field-0` and omits hidden
+defaults. Verify output names and fixed values against the published trigger before passing the
+confirmed values as `inputs.formData` to `execute_workflow`. Use the native form if any mapping is
+uncertain. Harness does not render the MCP App or expose its private Send action.
+
+To check a run, call `get_workflow_execution` with its workflow and execution IDs. By default this
+returns status without node data. If requested node data would exceed the Harness result limit,
+the plugin returns execution metadata with `dataOmitted: true`. Use `nodeNames` or `truncateData`
+to narrow the next read. The transport's eight-megabyte response limit still applies.
 
 ## Upstream catalog
 
-The package reviews all 60 tools exposed by n8n 2.41.3. `src/upstream-tools.ts` pins that release's
-tool catalog. The 33 long-standing tools keep hand-written, tighter-bounded schemas; newer tools are
-decoded directly from the pinned upstream schemas. Tests hold every reviewed tool to the pinned
-catalog.
+The pin in `src/upstream-tools.ts` covers [n8n 3.7.4](https://github.com/n8n-io/n8n/tree/n8n%403.7.4/packages/cli/src/modules/mcp).
+The [scope table](https://github.com/n8n-io/n8n/blob/n8n%403.7.4/packages/cli/src/modules/mcp/mcp-scopes.ts)
+covers 93 definitions across 23 OAuth scopes. Harness exposes the 92 model-visible tools.
+[`submit_workflow_form` is app-only](https://apps.extensions.modelcontextprotocol.io/api/documents/overview.html).
+The snapshot combines live discovery with the same release's schema registrations for optional
+features, including licensed folders, migration reports, and custom servers. No single connection
+needs to offer every tool.
 
-Every connection initializes Streamable HTTP and compares each returned upstream name, input-schema
-shape, and effect hint against the reviewed catalog before proxying a call. The comparison degrades
-per tool so the connection survives an n8n upgrade:
+Every session checks the reviewed MCP protocol, input shapes, model visibility, and effect hints
+before dispatch. Discovery ignores unknown tools and scopes. A changed tool is paused on its own
+and listed in connection status. A tool missing from the server's list stays unavailable for that
+grant. Search, details, execution, test, publish, and unpublish also recognize their earlier
+2.41.3 workflow contracts. Older servers reject newer inputs locally and retain the stronger
+current approval requirements. Agent removal now uses `archive_agent`.
 
-- Scopes n8n adds later are ignored, and reviewed scopes it stops advertising are skipped.
-- Tools n8n adds later stay unavailable until a plugin update reviews them.
-- A reviewed tool whose schema or effect hints changed is paused on its own and listed in the
-  connection status. The rest keep working.
-
-To review a new n8n release, run it with MCP enabled, recapture the catalog, and let the tests point
-at the differences:
+For release checks, set `N8N_MCP_URL` and `N8N_MCP_TOKEN` in a private environment for a disposable
+test instance with MCP enabled. From this package, run the following read-only comparison.
 
 ```sh
-N8N_MCP_URL=http://localhost:5678/mcp-server/http N8N_MCP_TOKEN=<instance MCP API key> \
-  N8N_VERSION=<version> node scripts/capture-upstream-tools.mjs
-pnpm --filter @tritonai/plugin-n8n test
+node scripts/capture-upstream-tools.mjs --check
 ```
 
-An instance-level MCP API key lists every registered tool. Some tools register only when their
-feature is on (the agents module, the folders license, instance activity, verified community
-packages, and AI preferences), so enable those on the capture instance.
+The check reports unavailable definitions separately and fails on new or changed definitions.
+Run it against each feature configuration. To refresh the pin, review the complete set of raw
+`tools/list` entries, including optional features. Provide the combined JSON array with
+`--from <file>`, or omit that option for an instance that exposes every tool. Set `N8N_VERSION`
+and pass `--write` to replace the snapshot. Partial live captures cannot overwrite the pin.
+Review grants, visibility, local bounds and effects before rebuilding. The normal test suite
+compares every model-visible schema, capability and effect with the runtime and sealed manifest.
 
 ## Validation
 

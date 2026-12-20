@@ -1,4 +1,4 @@
-import * as Schema from "effect/Schema";
+import { UPSTREAM_TOOLS } from "./upstream-tools.ts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import manifest from "../.tritonai-plugin/plugin.json" with { type: "json" };
@@ -12,9 +12,7 @@ import {
   N8N_REVOCATION_SECRET_SUFFIX,
   N8N_SECRET_SUFFIX,
   N8N_SERVICE_ENVIRONMENTS,
-  N8N_TOOLS,
   N8nProvider,
-  type ReviewedTool,
 } from "./N8nProvider.ts";
 
 const PROD = "https://n8n.tritonai.ucsd.edu/mcp-server/http";
@@ -84,20 +82,6 @@ function json(body: unknown, statusCode = 200): Response {
     status: statusCode,
     headers: { "content-type": "application/json" },
   });
-}
-
-function toolInventory() {
-  return (N8N_TOOLS as ReadonlyArray<ReviewedTool>).map((tool) => ({
-    name: tool.name.slice("n8n.".length),
-    description: tool.description,
-    inputSchema: Schema.toJsonSchemaDocument(tool.input).schema,
-    annotations: {
-      readOnlyHint: tool.upstreamReadOnly,
-      destructiveHint: tool.destructive,
-      idempotentHint: tool.idempotent,
-      openWorldHint: tool.openWorld,
-    },
-  }));
 }
 
 /** One fake n8n per reviewed origin. Each answers only for itself and records who it served. */
@@ -176,7 +160,7 @@ function twoInstanceFetch(options: { readonly devScopes?: ReadonlyArray<string> 
       if (body.method === "server/discover") {
         return respond({ supportedVersions: [MCP_PROTOCOL_VERSION], capabilities: { tools: {} } });
       }
-      if (body.method === "tools/list") return respond({ tools: toolInventory() });
+      if (body.method === "tools/list") return respond({ tools: UPSTREAM_TOOLS });
       if (body.method === "tools/call") {
         return respond({ content: [{ type: "text", text: `ok from ${host}` }] });
       }

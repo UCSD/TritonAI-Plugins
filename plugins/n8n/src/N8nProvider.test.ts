@@ -19,6 +19,7 @@ import type {
   IntegrationLifecycleContext,
   IntegrationSecretStore,
 } from "./host-contract.ts";
+import { decoderSchema, modelVisible } from "./upstream-schema.ts";
 import { UPSTREAM_N8N_VERSION, UPSTREAM_TOOLS } from "./upstream-tools.ts";
 
 const SERVER = "https://n8n.tritonai.ucsd.edu/mcp-server/http";
@@ -30,19 +31,27 @@ const MCP_CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo";
 const READ_SCOPES = [
   "agent:read",
   "aiPreference:read",
+  "breakingChanges:list",
   "credential:read",
   "dataTable:read",
   "execution:read",
+  "mcpServer:read",
   "project:read",
+  "skill:read",
   "tag:read",
   "workflow:read",
 ] as const;
 const WRITE_SCOPES = [
   "agent:execute",
   "agent:write",
+  "aiPreference:write",
+  "breakingChanges:migrate",
   "communityPackage:install",
+  "credential:update",
   "dataTable:write",
+  "mcpServer:write",
   "project:write",
+  "skill:write",
   "workflow:execute",
   "workflow:write",
 ] as const;
@@ -118,19 +127,31 @@ function authorizationMetadata(scopes: ReadonlyArray<string> = SCOPES) {
 }
 
 function toolInventory(options: { mutate?: (tools: Record<string, unknown>[]) => void } = {}) {
-  const tools = REVIEWED_TOOLS.map((tool) => ({
-    name: tool.name.slice("n8n.".length),
-    description: tool.description,
-    inputSchema: Schema.toJsonSchemaDocument(tool.input).schema,
-    annotations: {
-      readOnlyHint: tool.upstreamReadOnly,
-      destructiveHint: tool.destructive,
-      idempotentHint: tool.idempotent,
-      openWorldHint: tool.openWorld,
-    },
+  const tools = REVIEWED_TOOLS.map(({ upstreamName }) => ({
+    ...structuredClone(UPSTREAM_TOOLS.find(({ name }) => name === upstreamName)!),
   }));
   options.mutate?.(tools);
   return tools;
+}
+
+function legacyWorkflows(tools: Record<string, unknown>[]) {
+  function schema(name: string) {
+    const tool = tools.find((entry) => entry.name === name)!;
+    return tool.inputSchema as { properties: Record<string, unknown> };
+  }
+  delete schema("search_workflows").properties.availableInMCP;
+  delete schema("get_workflow_details").properties.includePinData;
+  const inputs = schema("execute_workflow").properties.inputs as { anyOf: unknown[] };
+  inputs.anyOf.pop();
+  delete schema("publish_workflow").properties.name;
+  delete schema("publish_workflow").properties.description;
+  for (const name of ["publish_workflow", "unpublish_workflow", "test_workflow"]) {
+    const tool = tools.find((entry) => entry.name === name)!;
+    Object.assign(tool.annotations as object, {
+      openWorldHint: false,
+      destructiveHint: name === "test_workflow",
+    });
+  }
 }
 
 function mcpResponse(request: Record<string, unknown>, result: unknown, headers: HeadersInit = {}) {
@@ -274,9 +295,9 @@ async function authorize(
 }
 
 describe("N8nProvider", () => {
-  it("publishes the reviewed 2.41.3 catalog with strict bounded schemas and truthful effects", async () => {
-    expect(N8N_TOOLS).toHaveLength(60);
-    expect(new Set(N8N_TOOLS.map(({ name }) => name)).size).toBe(60);
+  it("publishes the reviewed 3.7.4 catalog with strict bounded schemas and truthful effects", async () => {
+    expect(N8N_TOOLS).toHaveLength(92);
+    expect(new Set(N8N_TOOLS.map(({ name }) => name)).size).toBe(92);
     expect(N8N_TOOLS.map(({ name }) => name)).toContain("n8n.get_workflow_history");
     expect(N8N_TOOLS.map(({ name }) => name)).not.toContain("n8n.get_execution");
     for (const tool of N8N_TOOLS) {
@@ -291,13 +312,17 @@ describe("N8nProvider", () => {
         .toSorted(),
     ).toEqual([
       "n8n.call_agent",
-      "n8n.delete_agent",
       "n8n.discover_agent_assets",
+      "n8n.discover_skill_source",
       "n8n.execute_workflow",
       "n8n.explore_node_resources",
+      "n8n.import_skills_from_source",
       "n8n.install_community_node",
       "n8n.publish_agent",
+      "n8n.publish_workflow",
+      "n8n.test_workflow",
       "n8n.unpublish_agent",
+      "n8n.unpublish_workflow",
       "n8n.update_agent_integration",
       "n8n.verify_agent_mcp_server",
     ]);
@@ -305,7 +330,7 @@ describe("N8nProvider", () => {
       readOnly: false,
       destructive: false,
       idempotent: true,
-      openWorld: false,
+      openWorld: true,
     });
     const testSchema = Schema.toJsonSchemaDocument(
       N8N_TOOLS.find(({ name }) => name === "n8n.test_workflow")!.input,
@@ -531,7 +556,7 @@ describe("N8nProvider", () => {
     const secrets = memorySecrets();
     const mock = oauthMcpFetch({
       scopes: withoutAgents,
-      advertisedScopes: [...withoutAgents, "aiPreference:write", "future:scope"],
+      advertisedScopes: [...withoutAgents, "future:scope"],
     });
     const provider = new N8nProvider(
       secrets.service,
@@ -971,6 +996,192 @@ describe("N8nProvider", () => {
     await provider.close();
   });
 
+  it("supports earlier workflow contracts without sending newer options to older servers", async () => {
+    const mock = oauthMcpFetch({ mutateTools: legacyWorkflows });
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    const workflowId = "wf";
+    const execute = { workflowId, executionMode: "manual", triggerNodeName: "Manual Trigger" };
+    const events: string[] = [];
+    await provider.invoke("n8n.search_workflows", { query: "test" }, invocation(false));
+    await provider.invoke("n8n.get_workflow_details", { workflowId }, invocation(false));
+    await expect(
+      provider.invoke("n8n.execute_workflow", execute, invocation(false)),
+    ).rejects.toThrow(/explicit Harness approval/u);
+    await expect(
+      provider.invoke(
+        "n8n.get_workflow_details",
+        { workflowId, includePinData: true },
+        invocation(false),
+      ),
+    ).rejects.toThrow(/does not support these newer workflow inputs/u);
+    await expect(
+      provider.invoke(
+        "n8n.execute_workflow",
+        { ...execute, inputs: { workflowInputs: {} } },
+        invocation(true, events),
+      ),
+    ).rejects.toThrow(/does not support these newer workflow inputs/u);
+    await provider.invoke("n8n.execute_workflow", execute, invocation(true, events));
+    expect(events).toEqual(["beginCommit"]);
+    expect(
+      mock.requests
+        .filter(({ body }) => body?.method === "tools/call")
+        .map(({ body }) => {
+          const { name, arguments: args } = body!.params as Record<string, unknown>;
+          return { name, arguments: args };
+        }),
+    ).toEqual([
+      { name: "search_workflows", arguments: { query: "test" } },
+      { name: "get_workflow_details", arguments: { workflowId } },
+      { name: "execute_workflow", arguments: execute },
+    ]);
+    await provider.close();
+  });
+
+  it("dispatches the 3.7.4 workflow fields, with approval before each mutation", async () => {
+    const mock = oauthMcpFetch();
+    const events: string[] = [];
+    const traced: typeof fetch = async (url, init) => {
+      if (String(url) === SERVER) {
+        const rpc = JSON.parse(String(init?.body));
+        if (rpc.method === "tools/call") events.push(rpc.params.name);
+      }
+      return mock.fetchImplementation(url, init);
+    };
+    const provider = new N8nProvider(memorySecrets().service, { serverUrl: SERVER }, traced);
+    await authorize(provider, mock.requests);
+    const workflowId = "wf";
+    const reads = [
+      ["search_workflows", { availableInMCP: true }],
+      ["get_workflow_details", { workflowId, includePinData: true }],
+      ["get_workflow_sdk_reference", { section: "wiring" }],
+      ["open_workflow_form", { workflowId, values: { name: "Example" } }],
+    ] as const;
+    const writes = [
+      [
+        "execute_workflow",
+        {
+          workflowId,
+          executionMode: "manual",
+          triggerNodeName: "Subworkflow",
+          inputs: { workflowInputs: { customer: 1 } },
+        },
+      ],
+      [
+        "update_workflow",
+        {
+          workflowId,
+          operations: [
+            { type: "setNodeNotes", nodeName: "A", notes: "", notesInFlow: true },
+            { type: "setNodePinData", nodeName: "A", items: [{ json: { id: 1 } }] },
+            { type: "removeNodePinData", nodeName: "B" },
+          ],
+        },
+      ],
+      ["publish_workflow", { workflowId, name: "v1", description: "Test release" }],
+      ["unpublish_workflow", { workflowId }],
+      ["archive_agent", { agentId: "agent" }],
+      ["update_credential_description", { credentialId: "id", description: "Local test" }],
+    ] as const;
+    for (const [name, args] of reads) await provider.invoke("n8n." + name, args, invocation(false));
+    for (const [name, args] of writes) {
+      await expect(provider.invoke("n8n." + name, args, invocation(false))).rejects.toThrow(
+        /approval/u,
+      );
+      await provider.invoke("n8n." + name, args, invocation(true, events));
+    }
+    expect(events).toEqual([
+      ...reads.map(([name]) => name),
+      ...writes.flatMap(([name]) => ["beginCommit", name]),
+    ]);
+    expect(
+      mock.requests
+        .filter(({ body }) => body?.method === "tools/call")
+        .map(({ body }) => body?.params),
+    ).toMatchObject([...reads, ...writes].map(([name, args]) => ({ name, arguments: args })));
+    await provider.close();
+  });
+
+  it("preserves execution status when node data alone would exceed the Harness result limit", async () => {
+    const execution = { id: "42", workflowId: "wf", status: "success" };
+    const structuredContent = { execution, data: { output: "x".repeat(300_000) } };
+    const toolResult = {
+      structuredContent,
+      content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+    };
+    const mock = oauthMcpFetch({ toolResult });
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    const read = () =>
+      provider.invoke(
+        "n8n.get_workflow_execution",
+        { workflowId: "wf", executionId: "42", includeData: true },
+        invocation(false),
+      );
+    for (const prefix of ["", "Execution follows: "]) {
+      toolResult.content[0]!.text = prefix + JSON.stringify(structuredContent);
+      const result = await read();
+      expect(result).toMatchObject({ structuredContent });
+      expect(result).not.toHaveProperty("content");
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(512 * 1024);
+    }
+    structuredContent.data.output = "small";
+    toolResult.content[0]!.text = "small result";
+    await expect(read()).resolves.toMatchObject(toolResult);
+    structuredContent.data.output = "界".repeat(180_000);
+    toolResult.content[0]!.text = JSON.stringify(structuredContent);
+    const result = await read();
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(512 * 1024);
+    expect(result).toMatchObject({
+      structuredContent: { execution, dataOmitted: true },
+      content: [{ type: "text", text: expect.stringMatching(/nodeNames.*truncateData/u) }],
+    });
+    expect(mock.requests.filter(({ body }) => body?.method === "tools/call")).toHaveLength(4);
+    await provider.close();
+  });
+
+  it("still pauses 3.7.4 tools on additional schema or effect changes before write admission", async () => {
+    const mock = oauthMcpFetch({
+      mutateTools: (tools) => {
+        const details = tools.find(({ name }) => name === "get_workflow_details")!;
+        Object.assign(details.inputSchema as object, {
+          required: ["workflowId", "includePinData"],
+        });
+        const execute = tools.find(({ name }) => name === "execute_workflow")!;
+        Object.assign(execute.annotations as object, { readOnlyHint: true });
+      },
+    });
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    const events: string[] = [];
+    await expect(
+      provider.invoke("n8n.get_workflow_details", { workflowId: "wf" }, invocation(false)),
+    ).rejects.toThrow(/changed .*get_workflow_details/u);
+    await expect(
+      provider.invoke(
+        "n8n.execute_workflow",
+        { workflowId: "wf", executionMode: "manual" },
+        invocation(true, events),
+      ),
+    ).rejects.toThrow(/changed .*execute_workflow/u);
+    expect(events).toEqual([]);
+    expect(mock.requests.some(({ body }) => body?.method === "tools/call")).toBe(false);
+    await provider.close();
+  });
+
   it("pauses only the reviewed tool whose schema or effect metadata drifted", async () => {
     for (const mutateTools of [
       (tools: Record<string, unknown>[]) => {
@@ -995,7 +1206,7 @@ describe("N8nProvider", () => {
       });
       await expect(
         provider.invoke("n8n.search_workflows", { query: "x" }, invocation(false)),
-      ).rejects.toThrow(/not available/u);
+      ).rejects.toThrow(/changed .*search_workflows/u);
       await expect(
         provider.invoke("n8n.search_projects", { limit: 1 }, invocation(false)),
       ).resolves.toMatchObject({ content: [{ type: "text", text: "ok" }] });
@@ -1033,13 +1244,17 @@ describe("N8nProvider", () => {
 
   it(`matches every tool in the pinned n8n ${UPSTREAM_N8N_VERSION} catalog`, () => {
     const reviewed = new Map(REVIEWED_TOOLS.map((tool) => [tool.name.slice("n8n.".length), tool]));
-    expect([...reviewed.keys()].toSorted()).toEqual(UPSTREAM_TOOLS.map(({ name }) => name));
-    for (const upstream of UPSTREAM_TOOLS) {
+    const visible = UPSTREAM_TOOLS.filter((entry) => modelVisible(entry._meta));
+    expect(UPSTREAM_TOOLS.filter((entry) => !modelVisible(entry._meta)).map((t) => t.name)).toEqual(
+      ["submit_workflow_form"],
+    );
+    expect([...reviewed.keys()].toSorted()).toEqual(visible.map(({ name }) => name));
+    for (const upstream of visible) {
       const tool = reviewed.get(upstream.name)!;
       expect(
         firstSchemaDifference(
-          schemaContract(upstream.inputSchema),
-          schemaContract(expectedSchema(tool)),
+          schemaContract(decoderSchema(upstream.inputSchema), "decoder"),
+          schemaContract(expectedSchema(tool), "decoder"),
         ),
         upstream.name,
       ).toBeNull();
@@ -1051,7 +1266,7 @@ describe("N8nProvider", () => {
           openWorldHint: tool.openWorld,
         },
         upstream.name,
-      ).toEqual(upstream.annotations);
+      ).toEqual({ idempotentHint: false, destructiveHint: false, ...upstream.annotations });
     }
     const inventory = validateToolInventory({
       tools: UPSTREAM_TOOLS.map(({ name, inputSchema, annotations }) => ({
@@ -1061,9 +1276,8 @@ describe("N8nProvider", () => {
       })),
     });
     expect(inventory.paused).toEqual([]);
-    expect(inventory.available.size).toBe(UPSTREAM_TOOLS.length);
-    // Every tool n8n does not mark read-only goes through Harness approval, and one it does mark
-    // read-only is overridden because it sends a stored credential to a caller-chosen URL.
+    expect(inventory.available.size).toBe(visible.length);
+    // Two read-only probes contact a user-supplied server or source and also need approval.
     for (const tool of REVIEWED_TOOLS) {
       if (!tool.upstreamReadOnly) expect(tool.readOnly, tool.name).toBe(false);
     }
@@ -1071,7 +1285,221 @@ describe("N8nProvider", () => {
       REVIEWED_TOOLS.filter((tool) => tool.upstreamReadOnly && !tool.readOnly).map(
         ({ name }) => name,
       ),
-    ).toEqual(["n8n.verify_agent_mcp_server"]);
+    ).toEqual(["n8n.discover_skill_source", "n8n.verify_agent_mcp_server"]);
+  });
+
+  it("requires the reviewed effect hints and map value schemas, including optional skill hints", () => {
+    const tools = toolInventory();
+    const byName = (name: string) => tools.find((tool) => tool.name === name)!;
+    Object.assign(byName("list_skill_sources").annotations, { destructiveHint: true });
+    Object.assign(byName("discover_skill_source").annotations, { openWorldHint: false });
+    const schema = byName("open_workflow_form").inputSchema as {
+      properties: { values: Record<string, unknown> };
+    };
+    schema.properties.values.additionalProperties = { type: "string" };
+    expect(validateToolInventory({ tools }).paused).toEqual([
+      "discover_skill_source",
+      "list_skill_sources",
+      "open_workflow_form",
+    ]);
+  });
+
+  it("keeps key patterns, name bounds and closed maps distinct on the wire", () => {
+    const tools = toolInventory();
+    const fields = (name: string) =>
+      (
+        tools.find((tool) => tool.name === name)!.inputSchema as {
+          properties: Record<string, Record<string, unknown>>;
+        }
+      ).properties;
+    const values = fields("open_workflow_form").values!;
+    delete values.additionalProperties;
+    expect(validateToolInventory({ tools }).paused).toEqual([]);
+    values.additionalProperties = false;
+    const inputs = fields("update_custom_mcp_server_tool").inputs!;
+    const bindings = inputs.additionalProperties;
+    inputs.patternProperties = { "^customer_": bindings };
+    inputs.additionalProperties = false;
+    expect(validateToolInventory({ tools }).paused).toEqual([
+      "open_workflow_form",
+      "update_custom_mcp_server_tool",
+    ]);
+    delete inputs.patternProperties;
+    inputs.additionalProperties = bindings;
+    inputs.propertyNames = { type: "string", minLength: 1, maxLength: 128 };
+    expect(validateToolInventory({ tools }).paused).toContain("update_custom_mcp_server_tool");
+    legacyWorkflows(tools);
+    const data = fields("test_workflow").pinData!;
+    data.additionalProperties = false;
+    expect(validateToolInventory({ tools }).paused).toContain("test_workflow");
+  });
+
+  it("accepts reordered numeric choices but pauses a changed Agent expiry interval", () => {
+    const tools = toolInventory();
+    const agent = tools.find((tool) => tool.name === "create_agent")!;
+    const config = (agent.inputSchema.properties as Record<string, unknown>).config as {
+      properties: {
+        hitlConfigurations: {
+          items: {
+            oneOf: Array<{ properties: { expirySeconds: { anyOf: Array<{ const: number }> } } }>;
+          };
+        };
+      };
+    };
+    const choices =
+      config.properties.hitlConfigurations.items.oneOf[0]!.properties.expirySeconds.anyOf;
+    choices.reverse();
+    expect(validateToolInventory({ tools }).paused).toEqual([]);
+    expect(schemaContract({ type: "number", enum: [604800, 3600, 86400] })).toEqual(
+      schemaContract({ type: "number", anyOf: choices }),
+    );
+    choices[0]!.const = 123;
+    expect(validateToolInventory({ tools }).paused).toEqual(["create_agent"]);
+  });
+
+  it("rejects invalid binding and workflow keys before admission without dropping them", async () => {
+    const mock = oauthMcpFetch();
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    const events: string[] = [];
+    const id = "11223344-1234-4234-abcd-001122334455";
+    const binding = { mode: "fixed", value: "fixture" };
+    const update = (key: string) => ({
+      serverId: id,
+      toolId: id,
+      inputs: { email: binding, [key]: binding },
+    });
+    for (const key of ["", "x".repeat(257)]) {
+      await expect(
+        provider.invoke("n8n.update_custom_mcp_server_tool", update(key), invocation(true, events)),
+      ).rejects.toThrow();
+      await expect(
+        provider.invoke(
+          "n8n.execute_workflow",
+          {
+            workflowId: "w",
+            executionMode: "manual",
+            inputs: { workflowInputs: { keep: 1, [key]: 2 } },
+          },
+          invocation(true, events),
+        ),
+      ).rejects.toThrow();
+    }
+    expect(events).toEqual([]);
+    expect(mock.requests.some(({ body }) => body?.method === "tools/call")).toBe(false);
+    const valid = update("x".repeat(256));
+    await provider.invoke("n8n.update_custom_mcp_server_tool", valid, invocation(true, events));
+    expect(events).toEqual(["beginCommit"]);
+    expect(mock.requests.at(-1)!.body?.params).toMatchObject({ arguments: valid });
+    await provider.close();
+  });
+
+  it("requires nonempty Agent MCP tool permission keys", async () => {
+    const agent = REVIEWED_TOOLS.find(({ upstreamName }) => upstreamName === "create_agent")!;
+    const decode = Schema.decodeUnknownPromise(agent.input);
+    const args = (key: string) => ({
+      projectId: "p",
+      name: "Agent",
+      config: {
+        model: "example/model",
+        instructions: "Test",
+        mcpServers: [
+          {
+            name: "fixture",
+            url: "https://example.invalid/mcp",
+            toolPermissions: {
+              categories: { read: "always_allow", write: "require_approval" },
+              tools: { [key]: "blocked" },
+            },
+          },
+        ],
+      },
+    });
+    await expect(decode(args("lookup"))).resolves.toEqual(args("lookup"));
+    await expect(decode(args(""))).rejects.toThrow();
+  });
+
+  it("only describes the form fields in chat and leaves submission to a separate approved execution", async () => {
+    const structuredContent = {
+      workflowId: "w",
+      fields: [{ key: "name" }],
+      values: { name: "Test" },
+    };
+    const mock = oauthMcpFetch({
+      toolResult: { structuredContent, content: [{ type: "text", text: "Press Send" }] },
+    });
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    await expect(
+      provider.invoke("n8n.open_workflow_form", { workflowId: "w" }, invocation(false)),
+    ).resolves.toMatchObject({
+      structuredContent,
+      content: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /get_workflow_details.*opaque preview keys.*native n8n form.*confirms.*inputs.formData/u,
+          ),
+        },
+      ],
+    });
+    expect(mock.requests.filter(({ body }) => body?.method === "tools/call")).toHaveLength(1);
+    await provider.close();
+  });
+
+  it("pauses malformed visibility metadata even if it contains a model entry", () => {
+    for (const meta of [
+      null,
+      [],
+      { ui: null },
+      { ui: { visibility: "model" } },
+      { ui: { visibility: ["model", null] } },
+    ]) {
+      const tools = toolInventory();
+      Object.assign(tools.find((t) => t.name === "open_workflow_form")!, { _meta: meta });
+      expect(validateToolInventory({ tools }).paused).toEqual(["open_workflow_form"]);
+    }
+  });
+
+  it("keeps app-only actions out of chat and pauses a tool if its visibility changes", async () => {
+    const mock = oauthMcpFetch({
+      mutateTools: (tools) => {
+        tools.find((t) => t.name === "execute_workflow")!._meta = { ui: { visibility: ["app"] } };
+        tools.push({ ...UPSTREAM_TOOLS.find((t) => t.name === "submit_workflow_form")! });
+      },
+    });
+    const provider = new N8nProvider(
+      memorySecrets().service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    const events: string[] = [];
+    await expect(
+      provider.invoke(
+        "n8n.submit_workflow_form",
+        { workflowId: "w", values: {} },
+        invocation(true, events),
+      ),
+    ).rejects.toThrow(/Unknown n8n tool/u);
+    await expect(
+      provider.invoke(
+        "n8n.execute_workflow",
+        { workflowId: "w", executionMode: "production" },
+        invocation(true, events),
+      ),
+    ).rejects.toThrow(/paused/u);
+    expect(events).toEqual([]);
+    expect(mock.requests.some(({ body }) => body?.method === "tools/call")).toBe(false);
+    await provider.close();
   });
 
   it("treats constraints added through allOf as schema drift", () => {
@@ -1257,6 +1685,53 @@ describe("N8nProvider", () => {
     await expect(
       provider.invoke("n8n.get_workflow_details", { workflowId: "wf" }, invocation(false)),
     ).rejects.toThrow(/not available/u);
+    await provider.close();
+  });
+
+  it("keeps a rollback revocation handle through rotation without retiring an active grant", async () => {
+    const secrets = memorySecrets();
+    const mock = oauthMcpFetch();
+    const create = () =>
+      new N8nProvider(secrets.service, { serverUrl: SERVER }, mock.fetchImplementation);
+    const current = create();
+    await authorize(current, mock.requests);
+    const queue = async () =>
+      JSON.parse((await secrets.service.get(N8N_REVOCATION_SECRET_SUFFIX))!);
+    const initial = await queue();
+    expect(initial).toEqual({
+      version: 2,
+      serverUrl: SERVER,
+      grants: [{ clientId: "dynamic-client-fixture", refreshToken: "refresh-fixture" }],
+    });
+    const pending = { clientId: "earlier-client", refreshToken: "earlier-token" };
+    await secrets.service.set(
+      N8N_REVOCATION_SECRET_SUFFIX,
+      JSON.stringify({ ...initial, grants: [pending, ...initial.grants] }),
+    );
+    await current.close();
+    const restored = create();
+    await restored.prepare(lifecycle());
+    await expect(restored.connect(["read"], lifecycle())).resolves.toMatchObject({
+      kind: "connected",
+    });
+    expect(mock.requests.some(({ url }) => url.endsWith("/revoke"))).toBe(false);
+    expect((await queue()).grants).toEqual([
+      pending,
+      { clientId: "dynamic-client-fixture", refreshToken: "refresh-rotated" },
+    ]);
+    await restored.close();
+  });
+
+  it("leaves a grant limited to 1.2 scopes in its original slot only", async () => {
+    const secrets = memorySecrets();
+    const mock = oauthMcpFetch({ scopes: ["workflow:read"] });
+    const provider = new N8nProvider(
+      secrets.service,
+      { serverUrl: SERVER },
+      mock.fetchImplementation,
+    );
+    await authorize(provider, mock.requests);
+    expect([...secrets.values.keys()]).toEqual([N8N_SECRET_SUFFIX]);
     await provider.close();
   });
 
@@ -1724,6 +2199,58 @@ describe("N8nProvider", () => {
     await provider.close();
   });
 
+  it.each(["discover_skill_source", "verify_agent_mcp_server"])(
+    "settles a lost %s preview after admission and keeps reads available",
+    async (name) => {
+      const mock = oauthMcpFetch();
+      let attempts = 0;
+      const transport: typeof fetch = async (url, init) => {
+        if (String(url) === SERVER && JSON.parse(String(init?.body)).params?.name === name) {
+          attempts++;
+          if (name === "discover_skill_source") {
+            return new Promise<Response>((_, reject) =>
+              init!.signal!.addEventListener("abort", () => reject(new Error("fixture timeout")), {
+                once: true,
+              }),
+            );
+          }
+          throw new Error("fixture transport loss");
+        }
+        return mock.fetchImplementation(url, init);
+      };
+      const provider = new N8nProvider(
+        memorySecrets().service,
+        { serverUrl: SERVER },
+        transport,
+        250,
+      );
+      await authorize(provider, mock.requests);
+      const url = "https://example.invalid/preview";
+      const input: Record<string, string> =
+        name === "discover_skill_source"
+          ? { url, scope: "instance" }
+          : { url, projectId: "p", name: "preview" };
+      const events: string[] = [];
+      await expect(
+        provider.invoke("n8n." + name, input, invocation(false, events)),
+      ).rejects.toThrow(/approval/u);
+      await expect(
+        provider.invoke("n8n." + name, input, invocation(true, events)),
+      ).resolves.toMatchObject({
+        isError: true,
+        content: [
+          { type: "text", text: expect.stringMatching(/preview.*Check before trying again/u) },
+        ],
+      });
+      expect(attempts).toBe(1);
+      expect(events).toEqual(["beginCommit"]);
+      await expect(
+        provider.invoke("n8n.get_workflow_details", { workflowId: "wf" }, invocation(false)),
+      ).resolves.toMatchObject({ content: [{ text: "ok" }] });
+      await provider.close();
+    },
+  );
+
   it("requires write approval for credential-backed MCP server verification", async () => {
     const mock = oauthMcpFetch();
     const provider = new N8nProvider(
@@ -1732,11 +2259,28 @@ describe("N8nProvider", () => {
       mock.fetchImplementation,
     );
     await authorize(provider, mock.requests);
-    const input = { projectId: "p", name: "probe", url: "https://example.com/mcp" };
+    const input = {
+      projectId: "p",
+      name: "probe",
+      url: "https://example.com/mcp",
+      authentication: "bearerAuth",
+      credential: "fixture",
+    };
     await expect(
       provider.invoke("n8n.verify_agent_mcp_server", input, invocation(false)),
     ).rejects.toThrow(/explicit Harness approval/u);
     const events: string[] = [];
+    for (const url of [
+      "http://example.invalid/mcp",
+      "https://user@example.invalid/mcp",
+      "=unresolved",
+    ]) {
+      await expect(
+        provider.invoke("n8n.verify_agent_mcp_server", { ...input, url }, invocation(true, events)),
+      ).rejects.toThrow(/HTTPS/u);
+    }
+    expect(events).toEqual([]);
+    expect(mock.requests.some(({ body }) => body?.method === "tools/call")).toBe(false);
     await expect(
       provider.invoke("n8n.verify_agent_mcp_server", input, invocation(true, events)),
     ).resolves.toMatchObject({ content: [{ type: "text", text: "ok" }] });
@@ -1777,7 +2321,7 @@ describe("N8nProvider", () => {
     expireNextCall = true;
     await expect(
       provider.invoke("n8n.search_projects", { limit: 1 }, invocation(false)),
-    ).rejects.toThrow(/not available/u);
+    ).rejects.toThrow(/changed .*search_projects/u);
     expect(listCalls).toBe(2);
     expect(
       mock.requests.filter(

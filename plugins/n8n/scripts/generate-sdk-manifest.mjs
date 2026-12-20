@@ -4,6 +4,8 @@ import * as Path from "node:path";
 import { canonicalJson, validateManifestV1 } from "../../../packages/plugin-sdk/index.mjs";
 import * as Schema from "effect/Schema";
 
+import { modelVisible } from "../.sdk-build/upstream-schema.js";
+import { UPSTREAM_TOOLS } from "../.sdk-build/upstream-tools.js";
 import { N8N_SERVICE_ENVIRONMENTS, N8N_TOOLS } from "../.sdk-build/N8nProvider.js";
 
 const manifestPath = Path.resolve(import.meta.dirname, "..", ".tritonai-plugin", "plugin.json");
@@ -29,12 +31,14 @@ function inputSchema(input) {
 
 const tools = N8N_TOOLS.map((tool) => {
   const declared = metadata.get(tool.name);
-  if (!declared) throw new Error(`n8n tool metadata is missing: ${tool.name}.`);
+  const upstream = UPSTREAM_TOOLS.find((entry) => entry.name === tool.upstreamName);
+  if (!upstream || !modelVisible(upstream._meta))
+    throw new Error(`Missing pinned tool ${tool.name}.`);
   return {
     name: tool.name,
-    displayName: declared.displayName,
-    description: declared.description,
-    capabilities: declared.capabilities,
+    displayName: declared?.displayName ?? upstream.title,
+    description: tool.description,
+    capabilities: [tool.capability],
     effect: tool.readOnly ? "read" : "write",
     destructive: tool.destructive,
     idempotent: tool.idempotent,
@@ -42,7 +46,7 @@ const tools = N8N_TOOLS.map((tool) => {
     inputSchema: inputSchema(tool.input),
   };
 });
-if (tools.length !== current.tools.length) {
+if (tools.length !== UPSTREAM_TOOLS.filter((entry) => modelVisible(entry._meta)).length) {
   throw new Error("n8n tool metadata and reviewed runtime tools drifted.");
 }
 
