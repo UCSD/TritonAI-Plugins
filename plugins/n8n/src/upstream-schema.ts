@@ -72,13 +72,14 @@ export function decoderSchema(input: JsonSchema): JsonSchema {
           for (const member of branches) {
             if (
               !plainRecord(member) ||
+              member.type !== "object" ||
               !Array.isArray(member.required) ||
               !member.required.includes(key) ||
               !plainRecord(member.properties)
             )
               return false;
             const field = member.properties[key];
-            if (!plainRecord(field) || !Object.hasOwn(field, "const")) return false;
+            if (!plainRecord(field) || !supportedLiteral(field.const)) return false;
             literals.add(field.const);
           }
           return literals.size === branches.length;
@@ -119,14 +120,25 @@ function plainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-// MCP Apps can reserve a tool for an interactive view. Harness exposes model tools only.
-export function modelVisible(meta: unknown): boolean {
-  if (meta === undefined) return true;
-  if (!plainRecord(meta)) return false;
-  if (meta.ui === undefined) return true;
-  if (!plainRecord(meta.ui)) return false;
+// A missing visibility list allows model access. Malformed metadata must fail both
+// live discovery and the release check, even when the malformed container is null.
+export function toolVisibility(meta: unknown): readonly string[] | undefined | null {
+  if (meta === undefined) return undefined;
+  if (!plainRecord(meta)) return null;
+  if (meta.ui === undefined) return undefined;
+  if (!plainRecord(meta.ui)) return null;
   const visibility = meta.ui.visibility;
-  return visibility === undefined || (Array.isArray(visibility) && visibility.includes("model"));
+  if (visibility === undefined) return undefined;
+  return Array.isArray(visibility) &&
+    visibility.length > 0 &&
+    visibility.every((entry) => entry === "app" || entry === "model")
+    ? visibility
+    : null;
+}
+
+export function modelVisible(meta: unknown): boolean {
+  const visibility = toolVisibility(meta);
+  return visibility === undefined || (visibility !== null && visibility.includes("model"));
 }
 
 /**
@@ -258,7 +270,14 @@ function objectSchema(schema: JsonSchema, path: string): Schema.Top {
             asSchema(schema.additionalProperties, `${path}.additionalProperties`),
             `${path}.additionalProperties`,
           );
-    return Schema.Record(Schema.String, values);
+    const record = Schema.Record(Schema.String, values);
+    if (schema.propertyNames === undefined) return record;
+    const keys = asSchema(schema.propertyNames, `${path}.propertyNames`);
+    if (keys.type !== "string") throw new Error(`Unsupported n8n map keys at ${path}.`);
+    // A refined Record key silently filters nonmatching entries. Validate the whole map.
+    return Object.keys(keys).length === 1
+      ? record
+      : record.check(Schema.isPropertyNames(stringSchema(keys)));
   }
   if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) {
     throw new Error(`n8n upstream schema at ${path} mixes properties with open members.`);
@@ -275,20 +294,20 @@ function objectSchema(schema: JsonSchema, path: string): Schema.Top {
   return Schema.Struct(fields);
 }
 
+function supportedLiteral(value: unknown): value is string | number | boolean | null {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
 function literalSchema(values: ReadonlyArray<unknown>, path: string): Schema.Top {
-  if (
-    values.length === 0 ||
-    !values.every(
-      (value) =>
-        value === null ||
-        typeof value === "string" ||
-        typeof value === "boolean" ||
-        (typeof value === "number" && Number.isFinite(value)),
-    )
-  ) {
+  if (values.length === 0 || !values.every(supportedLiteral)) {
     throw new Error(`n8n upstream schema at ${path} has unsupported literal values.`);
   }
-  const literals = values as ReadonlyArray<string | number | boolean | null>;
+  const literals = values;
   if (literals.length === 1) {
     return literals[0] === null ? Schema.Null : Schema.Literal(literals[0]!);
   }

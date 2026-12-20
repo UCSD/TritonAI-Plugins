@@ -18,8 +18,12 @@ execution, or Data Table state before changing it.
   paused, report that the plugin needs an update. A missing grant or disabled feature is separate.
 - Read the exact trigger names and input shape in `get_workflow_details`. Use `inputs.workflowInputs`
   for an Execute Workflow Trigger. For forms, show the fields from `open_workflow_form` in chat.
-  After the user confirms the values, use `execute_workflow` with `inputs.formData`. There is no
-  interactive Send button in Harness.
+  Preview keys like `field-0` are private to the form. Check the published Form Trigger in
+  `get_workflow_details`, including hidden fields and fixed values. From trigger version 2.4 use
+  `fieldName` when present, otherwise use the label. For earlier versions prefer the label.
+  If you cannot confirm the published version, mapping, defaults or input types, use the native
+  n8n form. Otherwise confirm the values with the user and pass the exact trigger name and
+  `inputs.formData` to a separately approved production `execute_workflow` call.
 - Manual and production execution can contact live services. `test_workflow`
   pins triggers, credentialed nodes, and HTTP Request nodes, but credential-free I/O nodes can still
   execute. Confirm the intended workflow, mode, and inputs before invoking either tool.
@@ -39,6 +43,8 @@ execution, or Data Table state before changing it.
   `mutate_agent`. `call_agent` runs the draft with its real tools and credentials, so treat it like
   a production execution. Confirm before publishing, unpublishing, reverting, or archiving an Agent,
   or changing its chat integrations.
+- Before `verify_agent_mcp_server`, confirm the destination, project, and credential. Use an
+  HTTPS endpoint or an n8n registry entry. Check the outcome of a failed preview before retrying.
 - `install_community_node` installs code onto the shared n8n instance. Only offer it for a verified
   package that `search_nodes` reported as missing, and confirm with the user first.
 

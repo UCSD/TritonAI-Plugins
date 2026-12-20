@@ -18,6 +18,13 @@ describe("upstream schema decoding", () => {
     const branches = [member("a"), member("b")];
     expect(decoderSchema({ oneOf: branches })).toEqual({ anyOf: branches });
     expect(() => decoderSchema({ oneOf: [member("a"), member("a")] })).toThrow(/Ambiguous/u);
+    const unsupported = { ...member("a"), properties: { kind: { const: { code: "x" } } } };
+    expect(() => decoderSchema({ oneOf: [unsupported, structuredClone(unsupported)] })).toThrow(
+      /Ambiguous/u,
+    );
+    expect(() =>
+      decoderSchema({ oneOf: [member("a"), { ...member("b"), type: "string" }] }),
+    ).toThrow(/Ambiguous/u);
     expect(() => decoderSchema({ $ref: "#/$defs/__schema0" })).toThrow(/reference/u);
     expect(() =>
       decoderSchema({ $defs: { __schema0: { type: "string" } }, $ref: "#/$defs/__schema0" }),

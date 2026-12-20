@@ -129,6 +129,17 @@ const OAUTH_SCOPES = [...READ_OAUTH_SCOPES, ...WRITE_OAUTH_SCOPES] as const;
 const OAUTH_SCOPE_SET = new Set<string>(OAUTH_SCOPES);
 const READ_OAUTH_SCOPE_SET = new Set<string>(READ_OAUTH_SCOPES);
 const WRITE_OAUTH_SCOPE_SET = new Set<string>(WRITE_OAUTH_SCOPES);
+// Version 1.2 cannot parse a credential containing any of these newer scopes.
+const SCOPES_SINCE_1_2 = new Set<string>([
+  "aiPreference:write",
+  "breakingChanges:list",
+  "breakingChanges:migrate",
+  "credential:update",
+  "mcpServer:read",
+  "mcpServer:write",
+  "skill:read",
+  "skill:write",
+]);
 const MAX_ADVERTISED_SCOPES = 256;
 
 const CAPABILITIES = ["read", "write"] as const;
@@ -162,9 +173,10 @@ const OptionalLimit100 = Schema.optionalKey(
 const OptionalLimit200 = Schema.optionalKey(
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 })),
 );
-const JsonObject = Schema.Record(
-  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  Schema.Unknown,
+// Use a propertyNames check so a disallowed key fails the whole request instead of
+// disappearing from a decoded object before dispatch.
+const JsonObject = Schema.Record(Schema.String, Schema.Unknown).check(
+  Schema.isPropertyNames(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
 );
 
 const LegacySearchWorkflowsInput = Schema.Struct({
@@ -242,15 +254,19 @@ const LegacyExecuteWorkflowInput = Schema.Struct({
             }),
           ),
           query: Schema.optionalKey(
-            Schema.Record(BoundedText, Schema.String).annotate({
-              description: "Query string parameters.",
-            }),
+            Schema.Record(Schema.String, Schema.String)
+              .check(Schema.isPropertyNames(BoundedText))
+              .annotate({
+                description: "Query string parameters.",
+              }),
           ),
           body: Schema.optionalKey(
             JsonObject.annotate({ description: "Request body; the main webhook payload." }),
           ),
           headers: Schema.optionalKey(
-            Schema.Record(BoundedText, Schema.String).annotate({ description: "HTTP headers." }),
+            Schema.Record(Schema.String, Schema.String)
+              .check(Schema.isPropertyNames(BoundedText))
+              .annotate({ description: "HTTP headers." }),
           ),
         }).annotate({ description: "Input for webhook-based workflows." }),
       }),
@@ -275,13 +291,12 @@ const ExecuteWorkflowInput = Schema.Struct({
 });
 const TestWorkflowInput = Schema.Struct({
   workflowId: BoundedId.annotate({ description: "ID of the workflow to test." }),
-  pinData: Schema.Record(
-    BoundedText,
-    Schema.Array(JsonObject).check(Schema.isMaxLength(1_000)),
-  ).annotate({
-    description:
-      'Pin data for the workflow\'s nodes; generate it with prepare_workflow_pin_data. Keys are node names and values are arrays of items. Wrap each item in "json", for example [{"json": {"id": "123"}}], never [{"id": "123"}].',
-  }),
+  pinData: Schema.Record(Schema.String, Schema.Array(JsonObject).check(Schema.isMaxLength(1_000)))
+    .check(Schema.isPropertyNames(BoundedText))
+    .annotate({
+      description:
+        'Pin data for the workflow\'s nodes; generate it with prepare_workflow_pin_data. Keys are node names and values are arrays of items. Wrap each item in "json", for example [{"json": {"id": "123"}}], never [{"id": "123"}].',
+    }),
   triggerNodeName: Schema.optionalKey(
     BoundedText.annotate({
       description: "Trigger node to start from; defaults to the first trigger node.",
@@ -477,15 +492,17 @@ const NodePosition = Schema.Array(PositionCoordinate).check(
   Schema.isMaxLength(2),
 );
 const NodeCredentials = Schema.Record(
-  BoundedText,
+  Schema.String,
   Schema.Struct({
     id: Schema.optionalKey(BoundedId.annotate({ description: "Credential ID." })),
     name: BoundedText.annotate({ description: "Credential name." }),
   }),
-).annotate({
-  description:
-    'Credentials keyed by credential type, for example {"httpBasicAuth": {"id": "...", "name": "..."}}.',
-});
+)
+  .check(Schema.isPropertyNames(BoundedText))
+  .annotate({
+    description:
+      'Credentials keyed by credential type, for example {"httpBasicAuth": {"id": "...", "name": "..."}}.',
+  });
 const NewNode = Schema.Struct({
   id: Schema.optionalKey(BoundedId.annotate({ description: "Optional node ID." })),
   name: BoundedText.annotate({ description: "Unique node name." }),
@@ -818,10 +835,9 @@ const RenameDataTableInput = Schema.Struct({
 const DataTableScalar = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]);
 const AddDataTableRowsInput = Schema.Struct({
   ...DataTableIdentity,
-  rows: Schema.Array(Schema.Record(ColumnName, DataTableScalar)).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(1_000),
-  ),
+  rows: Schema.Array(
+    Schema.Record(Schema.String, DataTableScalar).check(Schema.isPropertyNames(ColumnName)),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
 });
 
 export interface ReviewedTool extends IntegrationProviderTool {
@@ -1767,9 +1783,8 @@ function assertJsonBounds(value: unknown): void {
   }
 }
 
-// Compare the structural wire contract only. Descriptions, titles, additionalProperties, and
-// defensive validation bounds are intentionally local because equivalent Effect and n8n schemas
-// encode them differently; the local bounded decoder remains authoritative for accepted inputs.
+// The SDK decoder has local bounds and can encode maps differently. Compare live
+// schemas directly to the wire pin, retaining map restrictions in that comparison.
 const STRUCTURAL_SCHEMA_KEYS = new Set([
   "$ref",
   "anyOf",
@@ -1793,130 +1808,143 @@ function resolveLocalSchemaReference(root: unknown, reference: string): unknown 
   return current;
 }
 
-export function schemaContract(
-  value: unknown,
-  root: unknown = value,
-  activeReferences: ReadonlySet<string> = new Set(),
-): unknown {
-  if (Array.isArray(value)) {
-    const mapped = value.map((entry) => schemaContract(entry, root, activeReferences));
-    return mapped.every((entry) => typeof entry === "string")
-      ? (mapped as string[]).toSorted()
-      : mapped;
-  }
-  if (!value || typeof value !== "object") return value;
-  const record = value as Record<string, unknown>;
-  if (typeof record.$ref === "string" && !activeReferences.has(record.$ref)) {
-    const resolved = resolveLocalSchemaReference(root, record.$ref);
-    if (resolved && typeof resolved === "object" && !Array.isArray(resolved)) {
-      const siblings = Object.fromEntries(Object.entries(record).filter(([key]) => key !== "$ref"));
-      return schemaContract(
-        { ...(resolved as Record<string, unknown>), ...siblings },
-        root,
-        new Set([...activeReferences, record.$ref]),
+export function schemaContract(root: unknown, mode: "wire" | "decoder" = "wire"): unknown {
+  function visit(value: unknown, activeReferences: ReadonlySet<string> = new Set()): unknown {
+    if (Array.isArray(value)) {
+      const mapped = value.map((entry) => visit(entry, activeReferences));
+      return mapped.every((entry) => typeof entry === "string")
+        ? (mapped as string[]).toSorted()
+        : mapped;
+    }
+    if (!value || typeof value !== "object") return value;
+    const record = value as Record<string, unknown>;
+    if (typeof record.$ref === "string" && !activeReferences.has(record.$ref)) {
+      const resolved = resolveLocalSchemaReference(root, record.$ref);
+      if (resolved && typeof resolved === "object" && !Array.isArray(resolved)) {
+        const siblings = Object.fromEntries(
+          Object.entries(record).filter(([key]) => key !== "$ref"),
+        );
+        return visit(
+          { ...(resolved as Record<string, unknown>), ...siblings },
+          new Set([...activeReferences, record.$ref]),
+        );
+      }
+    }
+    // zod emits stacked refinements as allOf members, which may carry the only `type`. Fold them
+    // into the parent so they compare equal to a single constrained schema. A composition that
+    // cannot be folded without losing a constraint stays visible, so it never matches a pinned
+    // contract and the tool is paused as drift.
+    if (Array.isArray(record.allOf)) {
+      const { allOf, ...rest } = record;
+      const merged = mergeAllOfMembers(rest, allOf as unknown[]);
+      if (merged) return visit(merged, activeReferences);
+      return {
+        ...(visit(rest, activeReferences) as Record<string, unknown>),
+        allOf: (allOf as unknown[]).map((member) => visit(member, activeReferences)),
+      };
+    }
+    // A type list is the same contract as a union of single-type members.
+    if (Array.isArray(record.type) && !("anyOf" in record)) {
+      const { type, ...rest } = record;
+      return visit(
+        { ...rest, anyOf: (type as unknown[]).map((entry) => ({ type: entry })) },
+        activeReferences,
       );
     }
-  }
-  // zod emits stacked refinements as allOf members, which may carry the only `type`. Fold them
-  // into the parent so they compare equal to a single constrained schema. A composition that
-  // cannot be folded without losing a constraint stays visible, so it never matches a pinned
-  // contract and the tool is paused as drift.
-  if (Array.isArray(record.allOf)) {
-    const { allOf, ...rest } = record;
-    const merged = mergeAllOfMembers(rest, allOf as unknown[]);
-    if (merged) return schemaContract(merged, root, activeReferences);
-    return {
-      ...(schemaContract(rest, root, activeReferences) as Record<string, unknown>),
-      allOf: (allOf as unknown[]).map((member) => schemaContract(member, root, activeReferences)),
-    };
-  }
-  // A type list is the same contract as a union of single-type members.
-  if (Array.isArray(record.type) && !("anyOf" in record)) {
-    const { type, ...rest } = record;
-    return schemaContract(
-      { ...rest, anyOf: (type as unknown[]).map((entry) => ({ type: entry })) },
-      root,
-      activeReferences,
-    );
-  }
-  const normalized: Record<string, unknown> = {};
-  // Preserve constraints on map values (notably Agent workflow-tool input bindings).
-  // Unconstrained records and empty schemas have no nested contract to compare.
-  // Effect represents a map with a bounded key pattern using patternProperties.
-  const patterns =
-    record.patternProperties && typeof record.patternProperties === "object"
-      ? Object.values(record.patternProperties)
-      : [];
-  const mapValue = patterns.length === 1 ? patterns[0] : record.additionalProperties;
-  if (mapValue && typeof mapValue === "object") {
-    const contract = schemaContract(mapValue, root, activeReferences);
-    if (contract && typeof contract === "object" && Object.keys(contract).length > 0) {
-      normalized.additionalProperties = contract;
-    }
-  }
-  for (const key of Object.keys(record)
-    .filter((entry) => STRUCTURAL_SCHEMA_KEYS.has(entry))
-    .toSorted()) {
-    if (key === "properties") {
-      const properties = record.properties;
-      if (!properties || typeof properties !== "object" || Array.isArray(properties)) continue;
-      normalized.properties = Object.fromEntries(
-        Object.keys(properties)
-          .toSorted()
-          .map((name) => [
-            name,
-            schemaContract((properties as Record<string, unknown>)[name], root, activeReferences),
-          ]),
-      );
-      continue;
-    }
-    normalized[key] = schemaContract(record[key], root, activeReferences);
-  }
-  if ("const" in record && !("enum" in record)) {
-    normalized.enum = [schemaContract(record.const, root, activeReferences)];
-  }
-  if (
-    normalized.properties &&
-    typeof normalized.properties === "object" &&
-    !Array.isArray(normalized.properties) &&
-    Object.keys(normalized.properties).length === 0
-  ) {
-    delete normalized.properties;
-  }
-  // `items: {}` admits any element, exactly like omitting `items`.
-  if (
-    normalized.items &&
-    typeof normalized.items === "object" &&
-    !Array.isArray(normalized.items) &&
-    Object.keys(normalized.items).length === 0
-  ) {
-    delete normalized.items;
-  }
-  if (Array.isArray(record.prefixItems) && !("type" in normalized)) {
-    normalized.type = "array";
-  }
-  // Zod can emit a list of typed literals as separate branches. Effect emits a
-  // single enum for the same input, including numeric Agent expiry intervals.
-  const alternatives = normalized.anyOf;
-  if (Array.isArray(alternatives) && alternatives.length > 0) {
-    const type = alternatives[0]?.type;
-    if (
-      (type === "string" || type === "number") &&
-      alternatives.every(
-        (entry) =>
-          entry?.type === type &&
-          Array.isArray(entry.enum) &&
-          entry.enum.every((value: unknown) => typeof value === type) &&
-          Object.keys(entry).every((key) => key === "type" || key === "enum"),
+    const normalized: Record<string, unknown> = {};
+    let mapValue = record.additionalProperties;
+    if (mode === "wire") {
+      if (mapValue === false) normalized.additionalProperties = false;
+      const keys = record.propertyNames;
+      if (
+        keys !== undefined &&
+        !NodeUtil.isDeepStrictEqual(keys, { type: "string" }) &&
+        !NodeUtil.isDeepStrictEqual(keys, {})
       )
-    ) {
-      normalized.type = type;
-      const values = [...new Set(alternatives.flatMap((entry) => entry.enum))];
-      normalized.enum = type === "string" ? values.toSorted() : values;
-      delete normalized.anyOf;
+        normalized.propertyNames = keys;
+      if (record.patternProperties !== undefined)
+        normalized.patternProperties = record.patternProperties;
+    } else if (record.patternProperties && typeof record.patternProperties === "object") {
+      const patterns = Object.values(record.patternProperties);
+      if (patterns.length === 1) mapValue = patterns[0];
     }
+    if (mapValue && typeof mapValue === "object") {
+      const contract = visit(mapValue, activeReferences);
+      if (contract && typeof contract === "object" && Object.keys(contract).length > 0) {
+        normalized.additionalProperties = contract;
+      }
+    }
+    for (const key of Object.keys(record)
+      .filter((entry) => STRUCTURAL_SCHEMA_KEYS.has(entry))
+      .toSorted()) {
+      if (key === "properties") {
+        const properties = record.properties;
+        if (!properties || typeof properties !== "object" || Array.isArray(properties)) continue;
+        normalized.properties = Object.fromEntries(
+          Object.keys(properties)
+            .toSorted()
+            .map((name) => [
+              name,
+              visit((properties as Record<string, unknown>)[name], activeReferences),
+            ]),
+        );
+        continue;
+      }
+      normalized[key] = visit(record[key], activeReferences);
+    }
+    if ("const" in record && !("enum" in record)) {
+      normalized.enum = [visit(record.const, activeReferences)];
+    }
+    if (
+      normalized.properties &&
+      typeof normalized.properties === "object" &&
+      !Array.isArray(normalized.properties) &&
+      Object.keys(normalized.properties).length === 0
+    ) {
+      delete normalized.properties;
+    }
+    // `items: {}` admits any element, exactly like omitting `items`.
+    if (
+      normalized.items &&
+      typeof normalized.items === "object" &&
+      !Array.isArray(normalized.items) &&
+      Object.keys(normalized.items).length === 0
+    ) {
+      delete normalized.items;
+    }
+    if (Array.isArray(record.prefixItems) && !("type" in normalized)) {
+      normalized.type = "array";
+    }
+    // Zod can emit a list of typed literals as separate branches. Effect emits a
+    // single enum for the same input, including numeric Agent expiry intervals.
+    const alternatives = normalized.anyOf;
+    if (Array.isArray(alternatives) && alternatives.length > 0) {
+      const type = alternatives[0]?.type;
+      if (
+        (type === "string" || type === "number") &&
+        alternatives.every(
+          (entry) =>
+            entry?.type === type &&
+            Array.isArray(entry.enum) &&
+            entry.enum.every((value: unknown) => typeof value === type) &&
+            Object.keys(entry).every((key) => key === "type" || key === "enum"),
+        )
+      ) {
+        normalized.type = type;
+        const values = [...new Set(alternatives.flatMap((entry) => entry.enum))];
+        normalized.enum = type === "string" ? values.toSorted() : values;
+        delete normalized.anyOf;
+      }
+    }
+    if (
+      Array.isArray(normalized.enum) &&
+      normalized.enum.every((entry) => typeof entry === "number")
+    ) {
+      normalized.enum = normalized.enum.toSorted((a, b) => a - b);
+    }
+    return normalized;
   }
-  return normalized;
+  return visit(root);
 }
 
 export function firstSchemaDifference(
@@ -1992,6 +2020,31 @@ const LEGACY_WORKFLOWS = new Map<
   ["unpublish_workflow", { input: WorkflowIdInput, openWorld: false, destructive: false }],
 ]);
 
+// The 2.41.3 wire schemas are the current shapes without these additions. Compare
+// against that exact subset so a changed map cannot slip through the legacy fallback.
+function legacyWorkflowSchema(name: string, current: unknown): unknown {
+  const schema = structuredClone(current) as { properties: Record<string, unknown> };
+  const fields = schema.properties;
+  switch (name) {
+    case "search_workflows":
+      delete fields.availableInMCP;
+      break;
+    case "get_workflow_details":
+      delete fields.includePinData;
+      break;
+    case "publish_workflow":
+      delete fields.name;
+      delete fields.description;
+      break;
+    case "execute_workflow": {
+      const inputs = fields.inputs as { anyOf: Array<{ properties: Record<string, unknown> }> };
+      inputs.anyOf = inputs.anyOf.filter((member) => !("workflowInputs" in member.properties));
+      break;
+    }
+  }
+  return schema;
+}
+
 function matchesHints(
   actual: Record<string, unknown>,
   expected: (typeof UPSTREAM_TOOLS)[number]["annotations"],
@@ -2057,7 +2110,10 @@ export function validateToolInventory(value: unknown): ToolInventory {
           destructiveHint: previous.destructive,
           openWorldHint: previous.openWorld,
         }) ||
-        !NodeUtil.isDeepStrictEqual(actualInput, schemaContract(expectedSchema(previous)))
+        !NodeUtil.isDeepStrictEqual(
+          actualInput,
+          schemaContract(legacyWorkflowSchema(reviewed.upstreamName, pinned.inputSchema)),
+        )
       ) {
         paused.push(reviewed.upstreamName);
         continue;
@@ -2104,12 +2160,14 @@ function boundedExecutionResult(result: JsonObject): JsonObject {
   ) {
     return result;
   }
-  // n8n repeats the execution as text. Harness removes that copy before applying its size
-  // limit, then omits the entire result if it still exceeds the limit, including the status.
+  // Count the entire MCP result, even when the text is not an exact JSON duplicate.
+  // Prefer the full structured output over dropping node data to fit a second copy.
+  const fits = (value: JsonObject) =>
+    Buffer.byteLength(JSON.stringify(value)) <= HARNESS_RESULT_BYTES;
+  if (fits(result)) return result;
   const { content: _copy, ...envelope } = result;
-  if (Buffer.byteLength(JSON.stringify(envelope)) <= HARNESS_RESULT_BYTES) return result;
-  return {
-    ...envelope,
+  if (fits(envelope)) return envelope;
+  const summary = {
     structuredContent: { execution: structured.execution, dataOmitted: true },
     content: [
       {
@@ -2117,6 +2175,17 @@ function boundedExecutionResult(result: JsonObject): JsonObject {
         text: "Execution data was too large to return. Request fewer nodes with nodeNames or fewer items per node with truncateData.",
       },
     ],
+  };
+  if (fits(summary)) return summary;
+  const execution = structured.execution;
+  const status =
+    execution && typeof execution === "object" && "status" in execution ? execution.status : null;
+  return {
+    ...summary,
+    structuredContent: {
+      execution: { status: typeof status === "string" && status.length <= 128 ? status : null },
+      dataOmitted: true,
+    },
   };
 }
 
@@ -2403,11 +2472,25 @@ export class N8nProvider implements IntegrationProvider {
   async #writeCredential(
     credential: Credential,
     signal: AbortSignal,
+    previous?: Credential,
     onPersisted?: () => void,
   ): Promise<void> {
     signal.throwIfAborted();
+    // The 1.2 Disconnect path clears an unreadable active slot but still drains its
+    // encrypted revocation queue. Keep the current handle there across a downgrade.
+    // A rotation retires only the spent token. Other pending grants must survive.
+    if (credential.scopes.some((scope) => SCOPES_SINCE_1_2.has(scope))) {
+      await this.#queueRevocation(credential, previous?.refreshToken);
+    }
     await this.#secrets.set(this.#credentialSecretName, JSON.stringify(credential));
     onPersisted?.();
+    if (
+      previous &&
+      previous.scopes.some((scope) => SCOPES_SINCE_1_2.has(scope)) &&
+      !credential.scopes.some((scope) => SCOPES_SINCE_1_2.has(scope))
+    ) {
+      await this.#removeRevocationHandle(previous.refreshToken);
+    }
     signal.throwIfAborted();
   }
 
@@ -2975,7 +3058,10 @@ export class N8nProvider implements IntegrationProvider {
       const commitSignal = await this.#beginCommit(context);
       admitted = true;
       try {
-        await this.#retryPendingRevocations(discovery, commitSignal);
+        await this.#serializeCredential(async () => {
+          if (await this.#readCredential(commitSignal)) return;
+          await this.#retryPendingRevocations(discovery, commitSignal);
+        });
       } catch (error) {
         if (commitSignal.aborted) throw error;
       }
@@ -3264,6 +3350,8 @@ export class N8nProvider implements IntegrationProvider {
             this.#sessionVerified = false;
             this.#availableTools = new Set();
             this.#pausedTools = [];
+            // The rejected handle is no longer usable. Cleanup is optional after the reset.
+            await this.#removeRevocationHandle(credential.refreshToken).catch(() => undefined);
             // A known reset must settle admission successfully so Harness permits reconnect.
             return;
           }
@@ -3291,7 +3379,7 @@ export class N8nProvider implements IntegrationProvider {
         // the replacement is the only way back into this grant. Persist it before the MCP
         // session round-trip, which fails routinely on a waking laptop or a restarting
         // instance and would otherwise strand a grant n8n has already moved past.
-        await this.#writeCredential(parsed.credential, commitSignal, () => {
+        await this.#writeCredential(parsed.credential, commitSignal, credential, () => {
           credentialPersisted = true;
           this.#credentialRevision += 1;
           this.#accessToken = parsed.access;
@@ -3335,6 +3423,26 @@ export class N8nProvider implements IntegrationProvider {
         grants,
       }),
     );
+  }
+
+  async #removeRevocationHandle(token: string): Promise<void> {
+    const pending = await this.#readPendingRevocations();
+    const remaining = pending.filter((grant) => grant.refreshToken !== token);
+    if (pending.length !== remaining.length) await this.#writePendingRevocations(remaining);
+  }
+
+  async #queueRevocation(credential: Credential, spentToken?: string): Promise<void> {
+    const pending = await this.#readPendingRevocations();
+    const grants = pending.filter((grant) => grant.refreshToken !== spentToken);
+    if (!grants.some((grant) => grant.refreshToken === credential.refreshToken)) {
+      if (grants.length >= MAX_PENDING_REVOCATIONS) {
+        throw new ConfirmedRemoteFailure(
+          "n8n has not confirmed revoking earlier sign-ins. Try disconnecting again later.",
+        );
+      }
+      grants.push({ clientId: credential.clientId, refreshToken: credential.refreshToken });
+    }
+    if (!NodeUtil.isDeepStrictEqual(grants, pending)) await this.#writePendingRevocations(grants);
   }
 
   async #retryPendingRevocations(discovery: OAuthDiscovery, signal: AbortSignal): Promise<void> {
@@ -3388,21 +3496,8 @@ export class N8nProvider implements IntegrationProvider {
         }
         const commitSignal = await this.#beginCommit(context);
         admitted = true;
-        if (credential) {
-          const pending = await this.#readPendingRevocations();
-          if (!pending.some((grant) => grant.refreshToken === credential.refreshToken)) {
-            if (pending.length >= MAX_PENDING_REVOCATIONS) {
-              throw new ConfirmedRemoteFailure(
-                "n8n has not confirmed revoking earlier sign-ins. Try disconnecting again later.",
-              );
-            }
-            // Queue before removal so a failed or interrupted revoke never loses the grant.
-            await this.#writePendingRevocations([
-              ...pending,
-              { clientId: credential.clientId, refreshToken: credential.refreshToken },
-            ]);
-          }
-        }
+        // Queue before removal so a failed or interrupted revoke never loses the grant.
+        if (credential) await this.#queueRevocation(credential);
         await this.#secrets.remove(this.#credentialSecretName);
         this.#accessToken = null;
         this.#credentialRevision += 1;
@@ -3457,6 +3552,27 @@ export class N8nProvider implements IntegrationProvider {
       onExcessProperty: "error",
     });
     assertJsonBounds(decoded);
+    if (reviewed.upstreamName === "verify_agent_mcp_server") {
+      const { url, credential, authentication, metadata } = input;
+      const registry =
+        metadata &&
+        typeof metadata === "object" &&
+        "nodeTypeName" in metadata &&
+        metadata.nodeTypeName;
+      // For a registry entry n8n resolves the endpoint and credential together. For
+      // a caller-specified endpoint, require a concrete HTTPS destination before admission.
+      if (credential !== undefined || (authentication !== undefined && authentication !== "none")) {
+        const endpoint = typeof url === "string" && URL.canParse(url) ? new URL(url) : null;
+        if (
+          !(registry && typeof url === "string" && url.startsWith("=")) &&
+          (!endpoint || endpoint.protocol !== "https:" || endpoint.username || endpoint.password)
+        ) {
+          throw new IntegrationProviderPublicError(
+            "Credential-backed MCP verification requires an HTTPS URL without embedded credentials or a registry endpoint.",
+          );
+        }
+      }
+    }
     const generation = this.#generation;
     const access = this.#accessToken;
     if (
@@ -3562,7 +3678,7 @@ export class N8nProvider implements IntegrationProvider {
           content: [
             {
               type: "text",
-              text: "Show the form fields and proposed values in chat. After the user confirms, use execute_workflow with inputs.formData.",
+              text: "Show the proposed values in chat. Check get_workflow_details for the published trigger's output names and fixed values. Never send opaque preview keys. If the mapping or defaults are uncertain, use the native n8n form. Otherwise, after the user confirms, use execute_workflow with inputs.formData and the exact trigger name.",
             },
           ],
         } as JsonObject;
@@ -3601,14 +3717,19 @@ export class N8nProvider implements IntegrationProvider {
       assertAccessCurrent();
       return rejectedToolResult(failure.message);
     }
-    if (!reviewed.upstreamReadOnly && admitted) {
+    if (admitted) {
+      assertAccessCurrent();
+      if (reviewed.upstreamReadOnly) {
+        return rejectedToolResult(
+          "n8n did not confirm that the preview completed. The destination may have received the request. Check before trying again.",
+        );
+      }
       // The write was sent but its outcome is unknown (timeout, dropped connection, server
       // error). Report that to the agent as the call's result instead of throwing: a thrown error
       // after admission makes the host shut the whole plugin off until the user resets the
       // connection, which would also block the reads needed to check what happened. The
       // credential is unaffected, nothing is retried automatically, and the message tells the
       // agent not to resend blindly.
-      assertAccessCurrent();
       return rejectedToolResult(
         "n8n did not confirm whether this operation completed: the request failed after it was sent. Check the current state (for example with get_workflow_details or the execution) before retrying, and do not resend it blindly.",
       );

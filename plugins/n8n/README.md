@@ -59,11 +59,25 @@ Existing tokens retain their original permissions. If an instance supports a new
 the current token lacks its scope, disconnect and reconnect that environment to review the new
 consent request. Reconnecting cannot enable a server feature or grant a missing project role.
 
+Before rolling back to 1.2.0, disconnect each signed-in environment in 1.3.0 and verify that
+status no longer reports pending revocation. Sign in again after rollback. Version 1.2.0 cannot
+read grants with newer scopes. For those grants, the plugin also records the current refresh
+handle in that environment's encrypted revocation queue. If rollback already happened, use
+Disconnect in 1.2.0 and retry when online until revocation is confirmed, then give fresh consent.
+The queue is drained only when the active sign-in is absent.
+
+For `verify_agent_mcp_server`, confirm the destination and selected credential before approval.
+Direct credential-backed probes require HTTPS without URL credentials. n8n resolves registry
+expressions and applies its credential domain policy. In 3.7.4, n8n's authenticated fetch
+stops adding credential headers after a redirect crosses origins.
+
 Use `search_workflows` with `availableInMCP: true` to find workflows that permit MCP access.
 Read `get_workflow_details` for the exact trigger and input shape, requesting `includePinData` only
 when needed. An Execute Workflow Trigger takes `inputs.workflowInputs`. For a form, use
-`open_workflow_form` to inspect fields, confirm the values in chat, and run `execute_workflow`
-with `inputs.formData`. Harness does not render the MCP App or expose its private Send action.
+`open_workflow_form` to inspect fields. The preview uses keys such as `field-0` and omits hidden
+defaults. Verify output names and fixed values against the published trigger before passing the
+confirmed values as `inputs.formData` to `execute_workflow`. Use the native form if any mapping is
+uncertain. Harness does not render the MCP App or expose its private Send action.
 
 To check a run, call `get_workflow_execution` with its workflow and execution IDs. By default this
 returns status without node data. If requested node data would exceed the Harness result limit,
