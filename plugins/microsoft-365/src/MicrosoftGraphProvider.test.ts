@@ -3371,6 +3371,7 @@ describe("MicrosoftGraphProvider tools", () => {
     await authorize(graph, ["chat.read", "chat.write"]);
 
     await expect(graph.invoke("microsoft365.chat.list", { limit: 5 })).resolves.toEqual({
+      selfChatId: "48:notes",
       chats: [
         {
           id: "chat/id?fixture",
@@ -3418,6 +3419,24 @@ describe("MicrosoftGraphProvider tools", () => {
     expect(JSON.parse(String(graphCalls[2]?.init?.body))).toEqual({
       body: { contentType: "text", content: "Hello" },
     });
+  });
+
+  it("exposes the Teams self-chat for reading even when Graph lists no chats", async () => {
+    const paths: string[] = [];
+    const graph = provider(memorySecrets().service, (async (input: RequestInfo | URL) => {
+      const { pathname } = new URL(String(input));
+      if (pathname.endsWith("/token")) return jsonResponse(tokenBody("offline_access Chat.Read"));
+      paths.push(pathname);
+      return jsonResponse({ value: [] });
+    }) as typeof fetch);
+    await authorize(graph, ["chat.read"]);
+
+    const list = (await graph.invoke("microsoft365.chat.list", { limit: 1 })) as {
+      selfChatId: string;
+    };
+    expect(list).toEqual({ chats: [], selfChatId: "48:notes", hasMore: false });
+    await graph.invoke("microsoft365.chat.messages", { chatId: list.selfChatId });
+    expect(paths).toEqual(["/v1.0/me/chats", "/v1.0/chats/48%3Anotes/messages"]);
   });
 
   it("projects content-less chat messages as null bodies in collections and exact results", async () => {

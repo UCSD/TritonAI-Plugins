@@ -7,7 +7,9 @@ description: Read Microsoft Teams chats or send a message to an existing chat th
 
 Use the narrow chat tool that matches the request:
 
-- Use `microsoft365.chat.list` to identify a chat.
+- For notes the user sent to themselves in Teams (Chat with yourself), call
+  `microsoft365.chat.messages` directly with `chatId` set to `48:notes`.
+- Use `microsoft365.chat.list` to identify other chats. It returns `selfChatId` separately from `chats`.
 - Use `microsoft365.chat.messages` to read bounded history from one chat.
 - Use `microsoft365.chat.message.send` only when the user explicitly asks to send a plain-text
   message to an existing chat.
