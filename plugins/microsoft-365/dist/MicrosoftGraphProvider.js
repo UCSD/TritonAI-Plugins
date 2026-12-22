@@ -1182,6 +1182,17 @@ function projectedResponseStatus(value) {
     const item = asRecord(value);
     return { response: projectedResponse(item), time: boundedOptionalString(item.time, 64) };
 }
+// How the event shows on the signed-in user's calendar, or null when Graph returns no recognized status.
+function projectedShowAs(value) {
+    return value === "free" ||
+        value === "tentative" ||
+        value === "busy" ||
+        value === "oof" ||
+        value === "workingElsewhere" ||
+        value === "unknown"
+        ? value
+        : null;
+}
 function calendarResult(value) {
     const collection = collectionResult(value, 50);
     const events = collection.items.map((raw) => {
@@ -1204,6 +1215,7 @@ function calendarResult(value) {
                     address: boundedOptionalString(emailAddress.address, 320),
                 },
             responseStatus: projectedResponseStatus(item.responseStatus),
+            showAs: projectedShowAs(item.showAs),
             ...projectedPreview(item.bodyPreview),
             hasAttachments: requiredBoolean(item.hasAttachments),
         };
@@ -1232,6 +1244,7 @@ function eventResult(value) {
         end: graphDateTime(value.end),
         location: location === null ? null : boundedOptionalString(location.displayName, 1_000),
         responseStatus: projectedResponseStatus(value.responseStatus),
+        showAs: projectedShowAs(value.showAs),
         attendees: graphAttendees(value.attendees),
         webLink: boundedOptionalHttpsUrl(value.webLink, 2_048, OUTLOOK_WEB_HOSTS),
         ...(value.body === null || value.body === undefined ? {} : { body: projectedBody(value.body) }),
@@ -2898,7 +2911,7 @@ export class MicrosoftGraphProvider {
                 endDateTime: end,
                 $top: "50",
                 $orderby: "start/dateTime",
-                $select: "id,subject,start,end,location,organizer,responseStatus,bodyPreview,hasAttachments",
+                $select: "id,subject,start,end,location,organizer,responseStatus,showAs,bodyPreview,hasAttachments",
             });
             const result = await this.#graph(`/me/calendarView?${params.toString()}`, access.value, {
                 signal: context?.signal,

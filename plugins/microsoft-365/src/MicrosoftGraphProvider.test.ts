@@ -1898,6 +1898,7 @@ describe("MicrosoftGraphProvider tools", () => {
           end: { dateTime: "2026-07-15T10:00:00", timeZone: "Pacific Standard Time" },
           location: { displayName: "Online" },
           responseStatus: { response: "tentativelyAccepted", time: "2026-07-14T16:00:00Z" },
+          showAs: "tentative",
           attendees: [
             {
               emailAddress: { name: "Person", address: "person@example.edu" },
@@ -1920,6 +1921,7 @@ describe("MicrosoftGraphProvider tools", () => {
             location: { displayName: "Online" },
             organizer: { emailAddress: { name: "Person", address: "person@example.edu" } },
             responseStatus: { response: "accepted", time: "2026-07-14T16:00:00Z" },
+            showAs: "busy",
             bodyPreview: "Complete agenda",
             hasAttachments: true,
             fixtureProperty: { preserved: true },
@@ -1954,6 +1956,7 @@ describe("MicrosoftGraphProvider tools", () => {
           location: "Online",
           organizer: { name: "Person", address: "person@example.edu" },
           responseStatus: { response: "accepted", time: "2026-07-14T16:00:00Z" },
+          showAs: "busy",
           preview: "Complete agenda",
           previewIsPartial: true,
           hasAttachments: true,
@@ -1966,6 +1969,7 @@ describe("MicrosoftGraphProvider tools", () => {
           location: null,
           organizer: null,
           responseStatus: null,
+          showAs: null,
           preview: null,
           previewIsPartial: false,
           hasAttachments: false,
@@ -1976,7 +1980,7 @@ describe("MicrosoftGraphProvider tools", () => {
     const calendarUrl = calls.find((url) => url.includes("/me/calendarView?")) ?? "";
     expect(calendarUrl.startsWith("https://graph.microsoft.com/v1.0/me/calendarView?")).toBe(true);
     expect(decodeURIComponent(calendarUrl)).toContain(
-      "$select=id,subject,start,end,location,organizer,responseStatus,bodyPreview,hasAttachments",
+      "$select=id,subject,start,end,location,organizer,responseStatus,showAs,bodyPreview,hasAttachments",
     );
     await expect(
       graph.invoke("microsoft365.calendar.event.get", { eventId: "event/id?fixture" }),
@@ -1987,6 +1991,7 @@ describe("MicrosoftGraphProvider tools", () => {
       end: { dateTime: "2026-07-15T10:00:00", timeZone: "Pacific Standard Time" },
       location: "Online",
       responseStatus: { response: "tentativelyAccepted", time: "2026-07-14T16:00:00Z" },
+      showAs: "tentative",
       attendees: [
         {
           emailAddress: { name: "Person", address: "person@example.edu" },
@@ -3280,6 +3285,7 @@ describe("MicrosoftGraphProvider tools", () => {
       end: { dateTime: "2026-07-20T17:00:00.0000000", timeZone: "UTC" },
       location: "Online",
       responseStatus: null,
+      showAs: null,
       attendees: Array.from({ length: 51 }, () => ({
         emailAddress: { name: "Person", address: "person@example.edu" },
         type: "required",
@@ -3556,6 +3562,7 @@ describe("MicrosoftGraphProvider tools", () => {
           location: "",
           organizer: { name: "", address: "" },
           responseStatus: null,
+          showAs: null,
           preview: "",
           previewIsPartial: true,
           hasAttachments: false,
