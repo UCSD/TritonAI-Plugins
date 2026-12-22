@@ -1,11 +1,11 @@
 ---
 name: outlook-mail
-description: Search or organize Outlook mail, or create an unsent draft or in-thread reply draft through TritonAI Harness. Use when the user asks to review, search, triage, move, archive, or organize Outlook mail, or to prepare an email or reply draft without sending it.
+description: Search, read, triage, move, archive, or organize Outlook mail, and create unsent drafts or reply drafts. Use when the user asks about Outlook email or email when Outlook is their connected mailbox.
 ---
 
 # Outlook Mail
 
-Use the narrow mail tool that matches the request:
+If both Outlook Mail and Gmail are connected and the user has not said which mailbox to use, ask. Use the narrow mail tool that matches the request:
 
 - Use `microsoft365.mail.search` to identify messages from bounded metadata and previews. Omit
   `query` to list the newest Inbox messages, for example when the user asks for their latest email.

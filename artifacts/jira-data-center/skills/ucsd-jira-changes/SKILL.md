@@ -1,6 +1,6 @@
 ---
 name: ucsd-jira-changes
-description: Make previewed, approved changes to UC San Diego Jira issues.
+description: Create, update, transition, assign, comment, link, or log work on UC San Diego Jira issues through previewed, approved changes. Use when modifying tickets on its-pro.ucsd.edu.
 ---
 
 # Changing UC San Diego Jira

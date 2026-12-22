@@ -3,9 +3,9 @@ import { publicKnowledgeInputSchema } from "./public-kb.js";
 import { CAMPUS_MAP_TOOLS } from "./campus-map.js";
 
 export const SEARCH_SKILL_DESCRIPTION =
-  "Find UC San Diego policies, services, and campus information by searching the published UCSD Assistant public source collection and citing original pages.";
+  "Answer questions about UC San Diego policies, procedures, services, programs, and dates from official public pages with cited links. Use for campus how-to, eligibility, and policy questions.";
 export const SERVICES_SKILL_DESCRIPTION =
-  "Use direct public UC San Diego campus tools for places, maps, and live campus information, and distinguish current service readings from published guidance.";
+  "Look up UC San Diego buildings and places, walking or ADA routes, distances, and live campus crowding/busyness. Use for where-is, directions, distance, and busyness questions.";
 
 export const pluginManifest: PluginManifestV1 = {
   apiVersion: "tritonai.plugin/v1",

@@ -1,11 +1,11 @@
 ---
 name: outlook-calendar
-description: Read, create, or edit Outlook calendar events and find shared meeting times from attendee availability.
+description: Read, create, or edit Outlook calendar events and find shared meeting times from attendee availability. Use for the user's Outlook schedule, meeting details, or scheduling a meeting.
 ---
 
 # Outlook Calendar
 
-Use the narrow calendar tool that matches the request:
+If both Outlook Calendar and Google Calendar are connected and the user has not said which calendar to use, ask. Use the narrow calendar tool that matches the request:
 
 - For meeting suggestions, use `microsoft365.calendar.meeting-times`. Resolve each attendee to an
   exact email address and ask about ambiguous names. The tool includes the connected organizer.

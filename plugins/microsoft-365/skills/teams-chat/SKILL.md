@@ -1,6 +1,6 @@
 ---
 name: teams-chat
-description: Read Microsoft Teams chats or send a message to an existing chat through TritonAI Harness. Use when the user asks to review Teams chats, read chat history, or send a chat reply.
+description: Read Microsoft Teams chats (including personal self-chat notes) or send a plain-text reply to an existing chat. Use when the user asks to review Teams messages, self-notes, or reply in Teams.
 ---
 
 # Microsoft Teams Chat

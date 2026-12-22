@@ -247,27 +247,27 @@
   "skills": [
     {
       "name": "github-repositories",
-      "description": "Find, read, fork, branch, and commit bounded GitHub repository content through TritonAI provider tools. Use for repository inspection and ordinary contribution setup.",
+      "description": "Find, read, fork, branch, and commit bounded files in remote github.com repositories without a local checkout. Use for repository inspection, links, or remote contribution setup.",
       "capabilities": ["identity.read", "repository.read", "repository.write"]
     },
     {
       "name": "github-issues",
-      "description": "Read, triage, create, update, or comment on GitHub issues through TritonAI provider tools. Use read tools first and require enabled issue-write access for mutations.",
+      "description": "Read, triage, create, update, or comment on github.com issues with the connected GitHub account. Use for GitHub issue links, triage, or issue updates.",
       "capabilities": ["repository.read", "issues.write"]
     },
     {
       "name": "github-pull-requests",
-      "description": "Read, prepare branches and commits for, create, comment on, or review GitHub pull requests through TritonAI provider tools. Never assume gh CLI authentication or merge access.",
+      "description": "Read, create, comment on, or review github.com pull requests with the connected GitHub account. Use for PR links, remote reviews, or PR creation without a local checkout.",
       "capabilities": ["repository.read", "repository.write", "pull-requests.write"]
     },
     {
       "name": "github-contributions",
-      "description": "Fork repositories, create branches, commit bounded file changes, and open pull requests through TritonAI provider tools for ordinary contribution flows.",
+      "description": "Fork repositories, create branches, commit bounded file changes, and open pull requests on github.com without a local checkout. Use for remote GitHub contribution flows.",
       "capabilities": ["repository.read", "repository.write", "pull-requests.write"]
     },
     {
       "name": "github-actions",
-      "description": "Inspect GitHub Actions runs, jobs, checks, and commit status through TritonAI provider tools for bounded CI triage.",
+      "description": "Inspect github.com Actions runs, jobs, checks, and commit status for bounded CI triage. Use for workflow run links, failing checks, or commit CI status.",
       "capabilities": ["repository.read"]
     }
   ]
