@@ -93,11 +93,17 @@ node names. Each operation has a `type` and only the fields documented for that 
 
 ## Confirmations and specialized features
 
+- Never put secrets into descriptions, preferences, pins, skill content, or notes.
 - Confirm create, edit, publish, unpublish, archive, Data Table changes, row inserts, and column
   deletions (deleting a Data Table column permanently removes the column and its data).
 - `n8n.install_community_node` installs code onto the shared n8n instance. Only offer it for a
   verified package that `n8n.search_nodes` reported missing, and confirm with the user first.
 - `n8n.call_agent` runs the draft Agent with its real tools and credentials—treat it like a
-  production execution. For full Agent rules, read [references/agents.md](references/agents.md).
-- For Data Tables, credential descriptions, n8n skills, saved preferences, migrations, and custom
-  MCP servers, read [references/resources.md](references/resources.md).
+  production execution. Confirm before publishing, unpublishing, reverting, or archiving an Agent,
+  changing its chat integrations, or calling `n8n.verify_agent_mcp_server` (confirm destination,
+  project, and credential). For full Agent rules, read [references/agents.md](references/agents.md).
+- Confirm source, revision, selected skills, and sharing scope before importing n8n skills (and
+  confirm deletion separately), confirm before widening preference/skill sharing, and confirm
+  project, audience, and affected resources before exposing or deleting a custom MCP server. For
+  full Data Table, skill, preference, migration, and custom MCP server rules, read
+  [references/resources.md](references/resources.md).
