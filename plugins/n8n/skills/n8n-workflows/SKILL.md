@@ -101,11 +101,16 @@ node names. Each operation has a `type` and only the fields documented for that 
 - `n8n.install_community_node` installs code onto the shared n8n instance. Only offer it for a
   verified package that `n8n.search_nodes` reported missing, and confirm with the user first.
 - `n8n.call_agent` runs the draft Agent with its real tools and credentials—treat it like a
-  production execution. Confirm before publishing, unpublishing, reverting, or archiving an Agent,
-  changing its chat integrations, or calling `n8n.verify_agent_mcp_server` (confirm destination,
-  project, and credential). For full Agent rules, read [references/agents.md](references/agents.md).
-- Confirm source, revision, selected skills, and sharing scope before importing n8n skills (and
-  confirm deletion separately), confirm before widening preference/skill sharing, and confirm
+  production execution. Read `n8n.get_agent_builder_reference` and `n8n.get_agent` and pass the
+  latest `configHash` to `n8n.mutate_agent`. Confirm before publishing, unpublishing, reverting, or
+  archiving an Agent, changing its chat integrations, or calling `n8n.verify_agent_mcp_server`
+  (confirm destination, project, and credential; use an HTTPS endpoint or n8n registry entry, and
+  check a failed preview before retrying). For full Agent details, read
+  [references/agents.md](references/agents.md).
+- Change credential descriptions and save user preferences only when asked; pass `baseSkillHash`
+  when editing n8n skills; review migration findings before migrating or changing finding status;
+  confirm source, revision, selected skills, and sharing scope before importing n8n skills (and
+  confirm deletion separately); confirm before widening preference/skill sharing; and confirm
   project, audience, and affected resources before exposing or deleting a custom MCP server. For
-  full Data Table, skill, preference, migration, and custom MCP server rules, read
+  full Data Table, skill, preference, migration, and custom MCP server details, read
   [references/resources.md](references/resources.md).
