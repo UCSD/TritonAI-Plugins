@@ -94,6 +94,8 @@ node names. Each operation has a `type` and only the fields documented for that 
 ## Confirmations and specialized features
 
 - Never put secrets into descriptions, preferences, pins, skill content, or notes.
+- Check dependencies (`n8n.get_dependencies`) before disruptive changes such as archiving,
+  unpublishing, or deleting resources.
 - Confirm create, edit, publish, unpublish, archive, Data Table changes, row inserts, and column
   deletions (deleting a Data Table column permanently removes the column and its data).
 - `n8n.install_community_node` installs code onto the shared n8n instance. Only offer it for a
