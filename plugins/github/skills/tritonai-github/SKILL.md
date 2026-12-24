@@ -44,15 +44,19 @@ a denied plugin write.
 
 ## Pull requests and remote contributions
 
-- Read the target repository, relevant files, pull request, conversation comments, reviews, and
-  inline review comments before acting. Keep review claims tied to evidence returned by the
-  provider.
+- Read the target repository and relevant files before contributing. For an existing pull request,
+  also read the pull request, conversation comments, reviews, and inline review comments before
+  acting. Keep review claims tied to evidence returned by the provider.
+- For a new pull request, use `github.pulls.create` once the head branch contains the intended
+  changes.
 - For remote contributions without a local checkout, prefer a narrowly named branch in the target
   repository (`github.branches.create`) when the signed-in user has write permission. If GitHub
   denies that path, use `github.repositories.fork`, wait until GitHub makes the asynchronous fork
   available, branch in the fork, and pass the pull head as `owner:branch`.
 - Use `github.contents.put` for one bounded UTF-8 file per commit. Read an existing file first and
-  supply its exact blob `sha` when updating it; omit `sha` only for a new path.
+  supply its exact blob `sha` when updating it; omit `sha` only for a new path. For files under
+  `.github/workflows/`, require the `workflow` scope and explicit user approval of the single-file
+  commit. This follows the same write approval and commit admission rules as other content edits.
 - Before each fork, branch, content, or pull-request mutation (create, comment, approval,
   request-changes review, or general review), state the exact repository, branch/path or pull
   request refs, and submitted text. Fork, branch, and content writes require `repository.write`,
@@ -65,6 +69,5 @@ a denied plugin write.
   list its bounded jobs with `github.actions.jobs.list`. Use `github.commits.check-runs.list` and
   `github.commits.status.get` when a pull request or commit ref is known.
 - Report conclusion, status, failed job or step names, timestamps, and URLs returned by GitHub.
-  This plugin intentionally cannot download logs or artifacts, rerun or cancel workflows, dispatch
-  workflows, edit workflow files, or mutate check/status records. Say when bounded metadata is
-  insufficient rather than guessing at a log-level cause.
+  The Actions tools cannot download logs or artifacts, rerun, cancel or dispatch workflows, or
+  change checks or statuses. When the metadata cannot explain a failure, say what is missing.
