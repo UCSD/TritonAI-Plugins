@@ -1,6 +1,6 @@
 ---
 name: lucid-diagrams
-description: Find, read, create, edit, comment on, organize, or share Lucidchart and Lucidspark documents through TritonAI Harness using the connected user's Lucid access.
+description: Find, read, create, edit, comment on, organize, or share Lucidchart and Lucidspark documents. Use when the user names Lucid or links to a Lucid document.
 ---
 
 # Lucid diagrams

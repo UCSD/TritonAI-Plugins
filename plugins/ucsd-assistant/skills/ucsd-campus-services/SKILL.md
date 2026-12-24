@@ -1,6 +1,6 @@
 ---
 name: ucsd-campus-services
-description: Use direct public UC San Diego campus tools for places, maps, and live campus information, and distinguish current service readings from published guidance.
+description: Look up UC San Diego buildings and places, walking or ADA routes, distances, and live campus crowding/busyness. Use for where-is, directions, distance, and busyness questions.
 ---
 
 # UCSD campus services

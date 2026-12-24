@@ -257,22 +257,22 @@
   "skills": [
     {
       "name": "outlook-mail",
-      "description": "Search or organize Outlook mail, or create an unsent draft or in-thread reply draft through TritonAI Harness. Use when the user asks to review, search, triage, move, archive, or organize Outlook mail, or to prepare an email or reply draft without sending it.",
+      "description": "Search, read, triage, move, archive, or organize Outlook mail, and create unsent drafts or reply drafts. Use when the user asks about Outlook email or email when Outlook is their connected mailbox.",
       "capabilities": ["mail.read", "mail.draft.create", "mail.organize"]
     },
     {
       "name": "outlook-calendar",
-      "description": "Read, create, or edit Outlook calendar events and find shared meeting times from attendee availability.",
+      "description": "Read, create, or edit Outlook calendar events and find shared meeting times from attendee availability. Use for the user's Outlook schedule, meeting details, or scheduling a meeting.",
       "capabilities": ["calendar.read", "calendar.write"]
     },
     {
       "name": "teams-chat",
-      "description": "Read Microsoft Teams chats or send a message to an existing chat through TritonAI Harness. Use when the user asks to review Teams chats, read chat history, or send a chat reply.",
+      "description": "Read Microsoft Teams chats (including personal self-chat notes) or send a plain-text reply to an existing chat. Use when the user asks to review Teams messages, self-notes, or reply in Teams.",
       "capabilities": ["chat.read", "chat.write"]
     },
     {
       "name": "onedrive-files",
-      "description": "Browse, search, read, create, or edit files in the user's OneDrive through TritonAI Harness. Use when the user asks to find, open, upload, update, or rename OneDrive files or folders.",
+      "description": "Browse, search, read, upload, update, or rename files and folders in the user's OneDrive. Use when the user mentions OneDrive or asks to work with Microsoft 365 files.",
       "capabilities": ["files.read", "files.write"]
     }
   ]

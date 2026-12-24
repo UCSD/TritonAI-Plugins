@@ -340,17 +340,17 @@
   "skills": [
     {
       "name": "google-drive",
-      "description": "Search, read, create, edit, organize, delete, or share UC San Diego Google Drive, Docs, Sheets, or Slides through TritonAI Harness. Use when the user asks to find, inspect, change, move, remove, or share Workspace files.",
+      "description": "Search, read, create, edit, organize, delete, or share UC San Diego Google Drive, Docs, Sheets, and Slides files. Use when the user mentions Google Drive, Docs, Sheets, Slides, or a Google link.",
       "capabilities": ["drive.read", "drive.write", "drive.organize", "drive.delete", "drive.share"]
     },
     {
       "name": "gmail",
-      "description": "Search or read UC San Diego Gmail, or create an unsent plain-text draft through TritonAI Harness. Use when the user asks to inspect mail or prepare a draft without sending it.",
+      "description": "Search or read the user's UC San Diego Gmail and create unsent plain-text drafts. Use when the user names Gmail, or asks about email and Gmail is their connected mail.",
       "capabilities": ["mail.read", "mail.draft.create"]
     },
     {
       "name": "google-calendar",
-      "description": "Read, create, or narrowly edit UC San Diego Google Calendar events through TritonAI Harness. Use when the user asks about their schedule or requests an event change.",
+      "description": "Read, create, or narrowly edit events on the user's UC San Diego Google Calendar. Use when the user names Google Calendar, or asks about their schedule and it is their connected calendar.",
       "capabilities": ["calendar.read", "calendar.write"]
     }
   ]

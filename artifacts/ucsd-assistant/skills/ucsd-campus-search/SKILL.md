@@ -1,6 +1,6 @@
 ---
 name: ucsd-campus-search
-description: Find UC San Diego policies, services, and campus information by searching the published UCSD Assistant public source collection and citing original pages.
+description: Answer questions about UC San Diego policies, procedures, services, programs, and dates from official public pages with cited links. Use for campus how-to, eligibility, and policy questions.
 ---
 
 # UCSD campus search

@@ -1,6 +1,6 @@
 ---
 name: tableau-reports
-description: "Read UCSD Tableau reports and prepare reviewed content, publishing, refresh, and supported data changes."
+description: "Find UC San Diego Tableau workbooks, views, and dashboards, answer questions from their data, and prepare reviewed publishing, refresh, or Hyper updates. Use for Tableau links or reports."
 ---
 
 # UCSD Tableau reports

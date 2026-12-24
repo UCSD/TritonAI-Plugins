@@ -1,6 +1,6 @@
 ---
 name: onedrive-files
-description: Browse, search, read, create, or edit files in the user's OneDrive through TritonAI Harness. Use when the user asks to find, open, upload, update, or rename OneDrive files or folders.
+description: Browse, search, read, upload, update, or rename files and folders in the user's OneDrive. Use when the user mentions OneDrive or asks to work with Microsoft 365 files.
 ---
 
 # OneDrive Files
